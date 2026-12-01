@@ -5,227 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Easy-Busy.chat</title>
-    <style>
-        :root {
-            --clr-white: #FFFFFF;
-            --clr-black: #000000;
-            --clr-green-50: #121C21;
-            --clr-green-40: #084545;
-            --clr-green-30: #0F8A75;
-            --clr-green-20: #85E0C2;
-            --clr-green-10: #B8E0CC;
-            --clr-yellow-30: #F0DA75;
-            --clr-yellow-20: #F5E8D6;
-            --clr-yellow-10: #F7F2ED;
-            --clr-blue-30: #2662D9;
-            --clr-blue-20: #B8C5E0;
-            --clr-blue-10: #DEE3ED;
-            --clr-red-30: #E1515D;
-            --clr-red-20: #E0B8B8;
-            --clr-red-10: #F5F0F0;
-            --clr-black-30: #171A1B;
-            --clr-black-25: #111B20;
-            --clr-black-20: #1B2122;
-            --clr-black-10: #2B383B;
-
-            --eb-color-primary: var(--clr-green-30);
-            --eb-color-secondary: var(--clr-yellow-30);
-            --eb-bg: var(--clr-yellow-10);
-            --eb-header-bg-color: var(--clr-white);
-            --eb-header-text-color: var(--clr-black-30);
-            --eb-footer-bg-color: var(--clr-green-40);
-            --eb-footer-text-color: var(--clr-white);
-            --eb-chat-body-bg-color: var(--clr-white);
-            --eb-chat-body-text-color: var(--clr-black-30);
-            --eb-container-width: 1200px;
-            --eb-container-padding: 1rem;
-        }
-
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        html,
-        body {
-            height: 100%;
-            font-family: Arial, sans-serif;
-        }
-
-        .btn {
-            font-family: inherit;
-            font-size: inherit;
-            display: inline-flex;
-            justify-content: center;
-            align-items: center;
-            text-align: center;
-            color: inherit;
-            background-color: transparent;
-            appearance: none;
-            text-decoration: none;
-            border: 1px solid transparent;
-            padding: 0;
-            margin: 0;
-            cursor: pointer;
-            transition: all .3s ease;
-            width: fit-content;
-            gap: .5rem;
-        }
-
-        .btn--primary {
-            padding: 16px 20px;
-            border-radius: 16px;
-            font-size: 16px;
-            font-weight: 700;
-            line-height: 1;
-
-            background-color: var(--eb-color-primary);
-            border: 1px solid var(--color-primary);
-            color: var(--clr-white);
-        }
-
-        .form-input {
-            padding: 16px 20px;
-            border: none;
-            border: 1px solid var(--input-border-color, var(--clr-black-10));
-            border-radius: 8px;
-            color: var(--input-text-color, var(--clr-black-30));
-            background-color: transparent;
-            outline: none;
-            max-width: 100%;
-            width: 100%;
-        }
-
-        .eb-container {
-            max-width: var(--eb-container-width);
-            margin: 0 auto;
-            padding: 0 var(--eb-container-padding);
-        }
-
-        .eb-chat {
-            height: 100%;
-            min-height: 100dvh;
-            display: flex;
-            flex-direction: column;
-            background-color: var(--eb-bg);
-        }
-
-        .eb-chat-header {
-            background-color: var(--eb-header-bg-color);
-            color: var(--eb-header-text-color);
-            padding: 1rem 0;
-        }
-
-        .eb-chat-body {
-            flex: 1;
-            padding: 1rem 0;
-        }
-
-        .eb-chat-content {
-            background-color: var(--eb-chat-body-bg-color);
-            color: var(--eb-chat-body-text-color);
-            height: 100%;
-            flex: 1;
-            border-radius: 1rem;
-            max-height: 75dvh;
-        }
-
-        .eb-chat-content__message {
-            text-align: center;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            height: 100%;
-            padding: 1rem;
-        }
-
-        .eb-chat-body>.eb-container {
-            height: 100%;
-        }
-
-        .eb-chat-footer {
-            background-color: var(--eb-footer-bg-color);
-            color: var(--eb-footer-text-color);
-            padding: 0.5rem 0;
-        }
-
-        .eb-header-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 1rem;
-        }
-
-        .eb-header-title {
-            font-size: 1.5rem;
-            font-weight: 600;
-        }
-
-        .eb-header-logo {
-            display: block;
-            width: 100px;
-            height: auto;
-        }
-
-        .eb-footer-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 1rem;
-        }
-
-        .eb-footer-logo {
-            display: block;
-            width: 100px;
-            height: auto;
-        }
-
-        .eb-footer-links {
-            list-style-type: none;
-            display: flex;
-            gap: 1rem;
-            flex-wrap: wrap;
-        }
-
-        .eb-footer-links-item__link {
-            color: var(--clr-white);
-            text-decoration: none;
-        }
-
-        .eb-chat-form {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            padding: 1rem 0;
-        }
-
-        .eb-chat-form__group {
-            display: block;
-        }
-
-        .eb-chat-form__group+.eb-chat-form__group {
-            margin-top: 1rem;
-        }
-
-        .eb-chat-form__label {
-            display: block;
-            margin-bottom: 0.2rem;
-            font-size: 0.75rem;
-        }
-
-        #chat_container,
-        #chat_container_holder,
-        .easy-busy-chats-plugin {
-            height: 100%;
-        }
-
-        #chat_container:empty {
-            display: none;
-        }
-    </style>
+    <link rel="stylesheet" href="app.css">
 </head>
 
 <body>
@@ -345,6 +125,8 @@
             }
             // ── Chat logic ───────────────────────────────────────────────────────
             const _pending = new Map();
+            // Dynamic chat action requests (chat_actions_request → chat_actions), same reqId counter.
+            const _pendingActionLists = new Map();
             let _reqId = 0;
 
             const _isHost = true;
@@ -352,6 +134,20 @@
             window.easybusychat.addEventListener('message', function (event) {
                 var msg = event.data;
                 if (!msg) return;
+
+                if (msg.event === 'chat_actions') {
+                    var listRequest = _pendingActionLists.get(msg.reqId);
+                    // A late reply (after the timeout) or an unknown reqId is ignored.
+                    if (!listRequest) return;
+                    _pendingActionLists.delete(msg.reqId);
+                    clearTimeout(listRequest.timer);
+                    if (msg.success === false) { listRequest.resolve(null); return; }
+                    var replyActions = msg.actions !== undefined ? msg.actions : (msg.payload && msg.payload.actions);
+                    var replySettings = normalizeChatActionList(replyActions);
+                    if (!replySettings) console.warn('easy_busy_chats: invalid dynamic chat actions, static list used');
+                    listRequest.resolve(replySettings);
+                    return;
+                }
 
                 if (msg.event === 'action_result') {
                     var cb = _pending.get(msg.reqId);
@@ -361,47 +157,8 @@
                     if (msg.success) {
                         cb.resolve(msg.payload);
                     } else {
-                        cb.reject(new Error(msg.error || 'Дію відхилено'));
+                        cb.reject(new Error(typeof msg.error === 'string' ? msg.error : (msg.error && (msg.error.message || msg.error.title)) || 'Дію відхилено'));
                     }
-                    return;
-                }
-
-                if (msg.event === 'host_command') {
-                    var commandRequest = {
-                        action: msg.action,
-                        operationId: msg.operationId,
-                        payload: msg.payload || {},
-                    };
-                    if (!window.__TAURI__ || !window.__TAURI__.core) {
-                        window.easybusychat.postMessage({
-                            event: 'commandResult',
-                            payload: {
-                                operationId: msg.operationId,
-                                success: false,
-                                code: 'ui_not_connected',
-                                message: 'Tauri command bridge is unavailable',
-                            },
-                        });
-                        return;
-                    }
-                    window.__TAURI__.core.invoke('resolve_contact_chat', {
-                        request: commandRequest,
-                    }).then(function (result) {
-                        window.easybusychat.postMessage({
-                            event: 'commandResult',
-                            payload: result,
-                        });
-                    }).catch(function () {
-                        window.easybusychat.postMessage({
-                            event: 'commandResult',
-                            payload: {
-                                operationId: msg.operationId,
-                                success: false,
-                                code: 'api_server_error',
-                                message: 'Tauri API command failed',
-                            },
-                        });
-                    });
                     return;
                 }
             });
@@ -409,6 +166,9 @@
             function cancelPendingActions(reason) {
                 _pending.forEach(function (pending) { clearTimeout(pending.timer); pending.reject(new Error(reason)); });
                 _pending.clear();
+                // Pending dynamic action lists fall back to the static list.
+                _pendingActionLists.forEach(function (pending) { clearTimeout(pending.timer); pending.resolve(null); });
+                _pendingActionLists.clear();
             }
             window.addEventListener('beforeunload', function () { cancelPendingActions('Сесію завершено'); });
             function sendToBas(actionId, payload) {
@@ -431,12 +191,18 @@
                 });
             }
 
-            var supportedChatActionIds = {
-                view_contact: true,
-                create_contact: true,
-                link_contact: true,
-                create_opportunity: true,
+            // ── Chat menu actions (SetChatMenuActions, dynamic chat_actions replies) ──
+            // Any id is allowed; the 4 standard ids keep their default label/description.
+            var standardChatActions = {
+                view_contact: { label: 'Відкрити контакт', description: 'Відкрити картку контакту в BAS' },
+                create_contact: { label: 'Створити контакт', description: 'Створити новий контакт в BAS на основі даних чату' },
+                link_contact: { label: 'Прив\'язати контакт', description: 'Прив\'язати чат до наявного контакту в BAS' },
+                create_opportunity: { label: 'Створити угоду', description: 'Створити угоду в BAS на основі даних чату' },
             };
+            var chatActionFields = { id: true, label: true, description: true, htmlIcon: true, variant: true, htmlClass: true, htmlId: true, serverState: true };
+            var chatActionVariants = { 'default': true, destructive: true, outline: true, secondary: true, ghost: true, link: true };
+            var maxChatActions = 20;
+            var maxServerStateBytes = 16384;
             var chatActionSettings = [
                 { id: 'view_contact' },
                 { id: 'create_contact' },
@@ -445,61 +211,196 @@
             ];
             var chatAppRendered = false;
 
-            window.setChatMenuActions = function (actions) {
-                if (!Array.isArray(actions)) return false;
-
-                var nextSettings = [];
-                var addedActionIds = {};
-                for (var i = 0; i < actions.length; i++) {
-                    var sourceSetting = actions[i];
-                    var actionSetting = typeof sourceSetting === 'string'
-                        ? { id: sourceSetting }
-                        : sourceSetting;
-                    if (!actionSetting || typeof actionSetting.id !== 'string') continue;
-                    if (!supportedChatActionIds[actionSetting.id]) continue;
-                    if (addedActionIds[actionSetting.id]) continue;
-
-                    var normalizedSetting = { id: actionSetting.id };
-                    if (typeof actionSetting.label === 'string' && actionSetting.label) {
-                        normalizedSetting.label = actionSetting.label;
-                    }
-                    if (typeof actionSetting.description === 'string') {
-                        normalizedSetting.description = actionSetting.description;
-                    }
-                    nextSettings.push(normalizedSetting);
-                    addedActionIds[actionSetting.id] = true;
+            function hasOwn(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
+            function isPlainObject(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
+            function isActionText(value, maxLength, allowWhitespaceControls) {
+                if (typeof value !== 'string' || value.length > maxLength) return false;
+                return !(allowWhitespaceControls ? /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/ : /[\u0000-\u001F\u007F]/).test(value);
+            }
+            function utf8Length(text) {
+                var length = 0;
+                for (var i = 0; i < text.length; i++) {
+                    var code = text.charCodeAt(i);
+                    if (code < 0x80) length += 1;
+                    else if (code < 0x800) length += 2;
+                    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) { length += 4; i++; }
+                    else length += 3;
                 }
+                return length;
+            }
+
+            // Returns the normalized setting or null; the rules match the DLL validation.
+            function normalizeChatActionSetting(source) {
+                if (typeof source === 'string') {
+                    // Shorthand is kept for the standard ids only (they need no label).
+                    return standardChatActions[source] && hasOwn(standardChatActions, source) ? { id: source } : null;
+                }
+                if (!isPlainObject(source)) return null;
+                var keys = Object.keys(source);
+                for (var k = 0; k < keys.length; k++) if (!chatActionFields[keys[k]]) return null;
+                var id = source.id;
+                if (typeof id !== 'string' || id.length < 1 || id.length > 64 || !/^[A-Za-z0-9_.:-]+$/.test(id)) return null;
+                var isStandard = hasOwn(standardChatActions, id);
+                var setting = { id: id };
+                if (hasOwn(source, 'htmlIcon')) {
+                    if (!isActionText(source.htmlIcon, 8192, true)) return null;
+                    setting.htmlIcon = source.htmlIcon;
+                }
+                if (hasOwn(source, 'label')) {
+                    if (!isActionText(source.label, 200, false)) return null;
+                    if (!source.label && !isStandard && !setting.htmlIcon) return null;
+                    setting.label = source.label;
+                } else if (!isStandard) {
+                    return null;
+                }
+                if (hasOwn(source, 'description')) {
+                    if (!isActionText(source.description, 500, false)) return null;
+                    setting.description = source.description;
+                }
+                if (hasOwn(source, 'variant')) {
+                    if (typeof source.variant !== 'string' || !hasOwn(chatActionVariants, source.variant)) return null;
+                    setting.variant = source.variant;
+                }
+                if (hasOwn(source, 'htmlClass')) {
+                    if (!isActionText(source.htmlClass, 200, false) || !/^[A-Za-z0-9_\- ]*$/.test(source.htmlClass)) return null;
+                    setting.htmlClass = source.htmlClass;
+                }
+                if (hasOwn(source, 'htmlId')) {
+                    if (typeof source.htmlId !== 'string' || source.htmlId.length > 100 || !/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(source.htmlId)) return null;
+                    setting.htmlId = source.htmlId;
+                }
+                if (hasOwn(source, 'serverState')) {
+                    var serialized;
+                    try { serialized = JSON.stringify(source.serverState); } catch (e) { return null; }
+                    if (typeof serialized !== 'string' || utf8Length(serialized) > maxServerStateBytes) return null;
+                    setting.serverState = JSON.parse(serialized);
+                }
+                return setting;
+            }
+
+            // Whole list or nothing: any invalid item rejects the list.
+            function normalizeChatActionList(actions) {
+                if (!Array.isArray(actions) || actions.length > maxChatActions) return null;
+                var result = [];
+                var seenIds = {};
+                for (var i = 0; i < actions.length; i++) {
+                    var setting = normalizeChatActionSetting(actions[i]);
+                    if (!setting || hasOwn(seenIds, setting.id)) return null;
+                    seenIds[setting.id] = true;
+                    result.push(setting);
+                }
+                return result;
+            }
+
+            // Returns false for invalid input (the previous list stays), otherwise what happened.
+            // After the first render the props are updated in place and the open chat is
+            // refreshed (refreshOpenChat), so the plugin asks onOpenChat for the new list.
+            window.setChatMenuActions = function (actions) {
+                var nextSettings = normalizeChatActionList(actions);
+                if (!nextSettings) return false;
 
                 var settingsChanged = JSON.stringify(chatActionSettings) !== JSON.stringify(nextSettings);
                 chatActionSettings = nextSettings;
-                if (settingsChanged && chatAppRendered) {
-                    return initializeChat();
+                if (!chatAppRendered || !lastRenderSelection) {
+                    return { rendered: false, changed: settingsChanged, remounted: false, refreshed: false };
                 }
-                return true;
+                var refreshed = false;
+                if (settingsChanged) {
+                    chatCallbacks = Object.assign({}, chatCallbacks);
+                    refreshed = refreshOpenChat();
+                    if (!refreshed) renderPlugin(lastRenderSelection);
+                }
+                return { rendered: true, changed: settingsChanged, remounted: false, refreshed: refreshed };
             };
 
-            function applyChatActionSettings(actions) {
-                var actionsById = {};
-                for (var i = 0; i < actions.length; i++) {
-                    actionsById[actions[i].id] = actions[i];
+            function completeChatAction(ctx, completion) {
+                if (!ctx || typeof ctx.onComplete !== 'function') return;
+                try {
+                    var done = completion ? ctx.onComplete(completion) : ctx.onComplete();
+                    if (done && typeof done.catch === 'function') done.catch(function () {});
+                } catch (error) {
+                    console.warn('easy_busy_chats: onComplete failed');
                 }
+            }
 
+            // One generic callback for every action: BAS receives chat_action with actionId
+            // (and serverState when the descriptor has it). onComplete is always called, so the
+            // plugin clears the loading state and asks onOpenChat for a fresh list.
+            function createChatActionCallback(actionSetting, payload) {
+                return function (ctx) {
+                    var actionPayload = withChatMetadata(payload, chatMetadataOf(payload && payload.chat));
+                    delete actionPayload.serverState;
+                    if (hasOwn(actionSetting, 'serverState')) {
+                        actionPayload.serverState = JSON.parse(JSON.stringify(actionSetting.serverState));
+                    }
+                    var completion = null;
+                    return sendToBas(actionSetting.id, actionPayload).then(function (result) {
+                        if (result && typeof result === 'object' && result.contact && typeof result.contact === 'object') {
+                            completion = { contact: result.contact };
+                        }
+                        return result;
+                    }).finally(function () {
+                        completeChatAction(ctx, completion);
+                    });
+                };
+            }
+
+            function applyChatActionSettings(settings, payload) {
                 var result = [];
-                for (var j = 0; j < chatActionSettings.length; j++) {
-                    var actionSetting = chatActionSettings[j];
-                    var action = actionsById[actionSetting.id];
-                    if (!action) continue;
-
-                    var configuredAction = Object.assign({}, action);
-                    if (actionSetting.label) {
+                for (var j = 0; j < settings.length; j++) {
+                    var actionSetting = settings[j];
+                    var defaults = hasOwn(standardChatActions, actionSetting.id) ? standardChatActions[actionSetting.id] : null;
+                    var configuredAction = { id: actionSetting.id };
+                    if (typeof actionSetting.label === 'string' && (actionSetting.label || actionSetting.htmlIcon || !defaults)) {
                         configuredAction.label = actionSetting.label;
+                    } else if (defaults) {
+                        configuredAction.label = defaults.label;
                     }
                     if (typeof actionSetting.description === 'string') {
                         configuredAction.description = actionSetting.description;
+                    } else if (defaults) {
+                        configuredAction.description = defaults.description;
                     }
+                    ['variant', 'htmlIcon', 'htmlClass', 'htmlId'].forEach(function (key) {
+                        if (hasOwn(actionSetting, key)) configuredAction[key] = actionSetting[key];
+                    });
+                    if (hasOwn(actionSetting, 'serverState')) {
+                        configuredAction.serverState = JSON.parse(JSON.stringify(actionSetting.serverState));
+                    }
+                    configuredAction.callback = createChatActionCallback(actionSetting, payload);
                     result.push(configuredAction);
                 }
                 return result;
+            }
+
+            // Resolves with validated settings from 1C, or null (timeout, invalid reply,
+            // success:false, cancel) so the caller falls back to the static list.
+            function requestDynamicChatActions(payload, selection) {
+                return new Promise(function (resolve) {
+                    if (!window.__TAURI__ || !window.__TAURI__.core || _pendingActionLists.size >= 32) { resolve(null); return; }
+                    var id = ++_reqId;
+                    var timer = setTimeout(function () {
+                        _pendingActionLists.delete(id);
+                        resolve(null);
+                    }, chatSettings.dynamicChatActionsTimeoutMs);
+                    _pendingActionLists.set(id, { resolve: resolve, timer: timer });
+                    var sent = window.easybusychat.postMessage({
+                        event: 'chat_actions_request', reqId: id,
+                        payload: {
+                            reqId: id,
+                            chat: payload.chat || null,
+                            contact: payload.contact || null,
+                            provider: selection.provider,
+                            accountId: selection.accountId,
+                            chatId: selection.chatId,
+                            generation: chatSettings.generation,
+                        },
+                    });
+                    if (sent && sent.catch) sent.catch(function () {
+                        if (!_pendingActionLists.has(id)) return;
+                        clearTimeout(timer); _pendingActionLists.delete(id); resolve(null);
+                    });
+                });
             }
 
             function getHashParams() {
@@ -509,7 +410,6 @@
                     selectedProvider: params.get('provider') || undefined,
                     selectedAccountId: params.get('accountid') || params.get('companyid') || undefined,
                     selectedChatId: params.get('chatid') || undefined,
-                    selectedPhone: params.get('phone') || undefined,
                 };
             }
 
@@ -520,6 +420,42 @@
                     console.warn("easy_busy_chats: failed to sanitize payload", error);
                     return {};
                 }
+            }
+
+            // ── Chat metadata (chatOpened, chat_action) ──────────────────────────
+            // ChatModel.metadata (string → string): string values only; a map over the limits is
+            // dropped as a whole. Returns null when there is nothing to send. Never throws.
+            var maxMetadataKeys = 100;
+            var maxMetadataKeyLength = 64;
+            var maxMetadataValueLength = 1024;
+            var maxMetadataBytes = 16384;
+            function chatMetadataOf(chat) {
+                try {
+                    if (!isPlainObject(chat) || !isPlainObject(chat.metadata)) return null;
+                    var source = chat.metadata;
+                    var result = {};
+                    var count = 0;
+                    var keys = Object.keys(source);
+                    for (var i = 0; i < keys.length; i++) {
+                        var key = keys[i];
+                        var value = source[key];
+                        if (typeof value !== 'string') continue;
+                        if (!key || key.length > maxMetadataKeyLength || value.length > maxMetadataValueLength) return null;
+                        if (++count > maxMetadataKeys) return null;
+                        result[key] = value;
+                    }
+                    if (!count) return null;
+                    return utf8Length(JSON.stringify(result)) > maxMetadataBytes ? null : result;
+                } catch (e) {
+                    return null;
+                }
+            }
+            // A copy of target with exactly the validated metadata (or none).
+            function withChatMetadata(target, metadata) {
+                var result = Object.assign({}, target);
+                delete result.metadata;
+                if (metadata) result.metadata = Object.assign({}, metadata);
+                return result;
             }
 
             function postHostEvent(eventName, payload) {
@@ -540,16 +476,319 @@
                 lang: 'uk-UA',
                 pluginUrl: 'https://chats.easy-busy.cloud/plugin/loader.js?v=20260510',
                 muted: false,
+                theme: { colors: {} },
+                // Optional renderChatsApp options (view, chatActionsLayout, ...): only present ones are passed.
+                pluginOptions: {},
+                dynamicChatActions: false,
+                dynamicChatActionsTimeoutMs: 3000,
+                // Page-only: debounce of unread_changed hints, 0 = disabled (never a plugin prop).
+                unreadChangedDebounceMs: 0,
+                // Page-only: the plugin's own sound switch (localStorage), null = left to the plugin.
+                notificationSound: null,
+                // Requested mode; the mounted root keeps mountedAuthMode until the next mount.
+                authMode: 'memory',
                 generation: 1,
+            };
+            var mountedAuthMode = null;
+
+            // ── Web plugin settings (SetWebPluginSettings / MuteNotifications) ──
+            // The DLL validates and merges them and always sends the complete state.
+            var supportedLanguages = { 'uk-UA': true, 'pl-PL': true, 'en-US': true, 'ru-RU': true, 'kk-KZ': true, 'es-ES': true };
+            // The plugin has no kk-KZ translation; it gets ru-RU, the page keeps kk-KZ.
+            var pluginLanguageFallbacks = { 'kk-KZ': 'ru-RU' };
+            var themeTextFields = ['logoUrl', 'websiteUrl', 'fontFamily'];
+            var pluginOptionRules = {
+                view: { values: { workspace: true, conversation: true } },
+                chatActionsLayout: { values: { dropdown: true, inline: true } },
+                chatActionsLabel: { maxLength: 100 },
+                noProvidersMessageText: { maxLength: 500 },
+                productType: { values: { Chat: true, Crm: true } },
+                changeTitleOnNewMessage: { boolean: true },
+            };
+            var authModes = { memory: true, 'legacy-storage': true };
+            // Kept by identity: the plugin re-applies theme CSS variables whenever this object changes.
+            var pluginTheme;
+            // Selection props of the last render; settings updates repeat them, so the
+            // plugin keeps the chat the user has open.
+            var lastRenderSelection = null;
+
+            function effectivePluginLang(lang) {
+                return hasOwn(pluginLanguageFallbacks, lang) ? pluginLanguageFallbacks[lang] : lang;
+            }
+
+            // Plugins that know authMode/view publish window.chatsPluginApi; older ones get 0.6.6 props.
+            function pluginApiVersion() {
+                var api = window.chatsPluginApi;
+                return api && typeof api === 'object' && typeof api.apiVersion === 'number' ? api.apiVersion : null;
+            }
+
+            function normalizeWebPluginSettings(source) {
+                if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('Web plugin settings must be an object');
+                if (!supportedLanguages[source.lang]) throw new Error('Unsupported web plugin language');
+                if (typeof source.muted !== 'boolean') throw new Error('Web plugin muted must be a boolean');
+                var sourceTheme = source.theme || {};
+                if (typeof sourceTheme !== 'object' || Array.isArray(sourceTheme)) throw new Error('Web plugin theme must be an object');
+                var theme = { colors: {} };
+                var colors = sourceTheme.colors || {};
+                Object.keys(colors).sort().forEach(function (key) {
+                    if (typeof colors[key] !== 'string') throw new Error('Web plugin theme colors must be strings');
+                    theme.colors[key] = colors[key];
+                });
+                themeTextFields.forEach(function (key) {
+                    if (sourceTheme[key] === undefined) return;
+                    if (typeof sourceTheme[key] !== 'string') throw new Error('Web plugin theme fields must be strings');
+                    theme[key] = sourceTheme[key];
+                });
+                var options = {};
+                Object.keys(pluginOptionRules).forEach(function (key) {
+                    if (source[key] === undefined) return;
+                    var rule = pluginOptionRules[key];
+                    var value = source[key];
+                    var valid = rule.boolean ? typeof value === 'boolean'
+                        : rule.values ? typeof value === 'string' && hasOwn(rule.values, value)
+                        : typeof value === 'string' && value.length >= 1 && isActionText(value, rule.maxLength, false);
+                    if (!valid) throw new Error('Invalid web plugin setting ' + key);
+                    options[key] = value;
+                });
+                var result = { lang: source.lang, muted: source.muted, theme: theme, options: options,
+                    dynamicChatActions: false, dynamicChatActionsTimeoutMs: 3000, unreadChangedDebounceMs: 0, authMode: 'memory',
+                    notificationSound: null };
+                if (source.dynamicChatActions !== undefined) {
+                    if (typeof source.dynamicChatActions !== 'boolean') throw new Error('Invalid web plugin setting dynamicChatActions');
+                    result.dynamicChatActions = source.dynamicChatActions;
+                }
+                if (source.dynamicChatActionsTimeoutMs !== undefined) {
+                    var timeout = source.dynamicChatActionsTimeoutMs;
+                    if (typeof timeout !== 'number' || Math.floor(timeout) !== timeout || timeout < 500 || timeout > 10000) {
+                        throw new Error('Invalid web plugin setting dynamicChatActionsTimeoutMs');
+                    }
+                    result.dynamicChatActionsTimeoutMs = timeout;
+                }
+                if (source.unreadChangedDebounceMs !== undefined) {
+                    var debounce = source.unreadChangedDebounceMs;
+                    if (typeof debounce !== 'number' || Math.floor(debounce) !== debounce || (debounce !== 0 && (debounce < 500 || debounce > 60000))) {
+                        throw new Error('Invalid web plugin setting unreadChangedDebounceMs');
+                    }
+                    result.unreadChangedDebounceMs = debounce;
+                }
+                if (source.notificationSound !== undefined) {
+                    if (typeof source.notificationSound !== 'boolean') throw new Error('Invalid web plugin setting notificationSound');
+                    result.notificationSound = source.notificationSound;
+                }
+                if (source.authMode !== undefined) {
+                    if (typeof source.authMode !== 'string' || !hasOwn(authModes, source.authMode)) throw new Error('Invalid web plugin setting authMode');
+                    result.authMode = source.authMode;
+                }
+                return result;
+            }
+
+            function toPluginTheme(theme) {
+                var result = { colors: Object.assign({}, theme.colors) };
+                var empty = Object.keys(result.colors).length === 0;
+                themeTextFields.forEach(function (key) {
+                    if (theme[key]) { result[key] = theme[key]; empty = false; }
+                });
+                return empty ? undefined : result;
+            }
+
+            function currentWebPluginSettings() {
+                var settings = Object.assign({ lang: chatSettings.lang, muted: chatSettings.muted, theme: chatSettings.theme }, chatSettings.pluginOptions);
+                settings.dynamicChatActions = chatSettings.dynamicChatActions;
+                settings.dynamicChatActionsTimeoutMs = chatSettings.dynamicChatActionsTimeoutMs;
+                settings.unreadChangedDebounceMs = chatSettings.unreadChangedDebounceMs;
+                settings.authMode = chatSettings.authMode;
+                if (chatSettings.notificationSound !== null) settings.notificationSound = chatSettings.notificationSound;
+                return settings;
+            }
+
+            // ── Notification sound (notificationSound) ───────────────────────────
+            // Not a plugin prop: the plugin keeps its sound switch in localStorage and reads it
+            // (isNotificationSoundEnabled) each time a notification would play a sound, so a write
+            // takes effect at once, without a render. The plugin's own event makes its settings
+            // switch re-read the key. Never throws: a blocked localStorage leaves the plugin's choice.
+            var notificationSoundStorageKey = 'notifications:soundEnabled';
+            var notificationPrefsChangedEvent = 'notifications:prefs-changed';
+            function applyNotificationSound(enabled) {
+                try {
+                    var storage = window.localStorage;
+                    if (!storage || typeof storage.setItem !== 'function') return false;
+                    storage.setItem(notificationSoundStorageKey, enabled ? 'true' : 'false');
+                } catch (e) {
+                    console.warn('localStorage unavailable');
+                    return false;
+                }
+                try {
+                    if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+                        window.dispatchEvent(new Event(notificationPrefsChangedEvent));
+                    }
+                } catch (e) { /* the switch catches up on its next mount */ }
+                return true;
+            }
+
+            // Returns what happened, for the operation result in the DLL:
+            // rendered=false means the settings wait for the first render.
+            window.setWebPluginSettings = function (source) {
+                var next = normalizeWebPluginSettings(source);
+                var languageChanged = next.lang !== chatSettings.lang;
+                var mutedChanged = next.muted !== chatSettings.muted;
+                var themeChanged = JSON.stringify(next.theme) !== JSON.stringify(chatSettings.theme);
+                var optionsChanged = JSON.stringify(next.options) !== JSON.stringify(chatSettings.pluginOptions);
+                // Frontend-only settings: used by the next onOpenChat, no render needed.
+                var dynamicChanged = next.dynamicChatActions !== chatSettings.dynamicChatActions ||
+                    next.dynamicChatActionsTimeoutMs !== chatSettings.dynamicChatActionsTimeoutMs ||
+                    next.unreadChangedDebounceMs !== chatSettings.unreadChangedDebounceMs;
+                var authModeChanged = next.authMode !== chatSettings.authMode;
+                // Written when 1C sets or changes it (the first value of this page included), so an
+                // unrelated settings update does not undo a switch the user flipped in the plugin.
+                var soundChanged = next.notificationSound !== null && next.notificationSound !== chatSettings.notificationSound;
+                var wasConversation = chatSettings.pluginOptions.view === 'conversation';
+                chatSettings.lang = next.lang;
+                chatSettings.muted = next.muted;
+                chatSettings.pluginOptions = next.options;
+                chatSettings.dynamicChatActions = next.dynamicChatActions;
+                chatSettings.dynamicChatActionsTimeoutMs = next.dynamicChatActionsTimeoutMs;
+                chatSettings.unreadChangedDebounceMs = next.unreadChangedDebounceMs;
+                if (!next.unreadChangedDebounceMs) cancelUnreadChanged();
+                chatSettings.authMode = next.authMode;
+                chatSettings.notificationSound = next.notificationSound;
+                if (soundChanged) applyNotificationSound(next.notificationSound);
+                if (themeChanged) {
+                    chatSettings.theme = next.theme;
+                    pluginTheme = toPluginTheme(next.theme);
+                }
+                if (document.documentElement) document.documentElement.lang = next.lang;
+                var renderNeeded = languageChanged || mutedChanged || themeChanged || optionsChanged;
+                var changed = renderNeeded || dynamicChanged || authModeChanged || soundChanged;
+                var result = { lang: next.lang, effectiveLang: effectivePluginLang(next.lang), pluginApiVersion: pluginApiVersion() };
+                if (!chatAppRendered || !lastRenderSelection) {
+                    return Object.assign({ rendered: false, changed: changed, appliedOnFirstRender: true }, result);
+                }
+                var reselect = wasConversation && chatSettings.pluginOptions.view !== 'conversation' &&
+                    pluginApiVersion() !== null ? (openChatSelection || lastOpenedSelection) : null;
+                var enteringConversation = !wasConversation && chatSettings.pluginOptions.view === 'conversation' &&
+                    pluginApiVersion() !== null && openChatSelection;
+                if (reselect) {
+                    // conversation → workspace: the workspace selects the chat that was open.
+                    if (openChatSelection) beginSilentReopen(openChatSelection);
+                    renderPlugin(reselectionFor(reselect));
+                } else if (enteringConversation) {
+                    // workspace → conversation: show the chat the user has open, not the last one 1C selected.
+                    beginSilentReopen(openChatSelection);
+                    renderPlugin(reselectionFor(openChatSelection));
+                } else if (renderNeeded) {
+                    // Same root, same selection: React updates the props in place. The plugin
+                    // switches language through i18n, re-applies theme variables and toggles
+                    // browser notifications without remounting or losing the open chat.
+                    renderPlugin(lastRenderSelection);
+                }
+                result = Object.assign({ rendered: true, changed: changed, remounted: false }, result);
+                // A live root never switches authMode; it applies on the next mount.
+                if (pluginAuthModeFor(chatSettings.authMode) !== mountedAuthMode) result.authModeAppliesOnNextMount = true;
+                return result;
             };
 
             window.setMutedState = function (muted) {
-                var nextMuted = !!muted;
-                if (chatSettings.muted === nextMuted) return;
-                chatSettings.muted = nextMuted;
-                console.log("Notification muted state changed:", chatSettings.muted);
-                if (chatAppRendered) { return initializeChat(); }
+                var settings = currentWebPluginSettings();
+                settings.muted = !!muted;
+                return window.setWebPluginSettings(settings);
             };
+
+            // ── Access token (SetAccessToken, authMode, auth_error) ──────────────
+            // An older plugin without window.chatsPluginApi knows no authMode: 0.6.6 behaviour.
+            function pluginAuthModeFor(authMode) {
+                return pluginApiVersion() === null ? 'legacy-storage' : authMode;
+            }
+
+            function writeLegacyToken(token) {
+                try { window.localStorage.setItem('token', token); } catch (e) { console.warn('localStorage unavailable'); }
+            }
+
+            function removeStaleToken() {
+                try {
+                    if (window.localStorage && window.localStorage.getItem && window.localStorage.getItem('token') !== null) {
+                        window.localStorage.removeItem('token');
+                    }
+                } catch (e) { console.warn('localStorage unavailable'); }
+            }
+
+            // Memory is the default: a token left by 0.6.6 (legacy storage) is removed once.
+            removeStaleToken();
+
+            // Token rotation: props update in place (the plugin re-reads accessToken on every
+            // render), no unmount, the open chat stays selected.
+            window.setAccessToken = function (token) {
+                if (typeof token !== 'string' || !token.trim()) throw new Error('Access token is empty');
+                var changed = token !== chatSettings.accessToken;
+                chatSettings.accessToken = token;
+                var activeAuthMode = chatAppRendered && mountedAuthMode ? mountedAuthMode : pluginAuthModeFor(chatSettings.authMode);
+                if (activeAuthMode === 'legacy-storage') writeLegacyToken(token);
+                if (!chatAppRendered || !lastRenderSelection) {
+                    return { rendered: false, changed: changed, remounted: false };
+                }
+                if (changed) renderPlugin(lastRenderSelection);
+                return { rendered: true, changed: changed, remounted: false };
+            };
+
+            var authErrorThrottleMs = 30000;
+            var lastPluginAuthErrorAt = null;
+            function isEasyBusyApiUrl(url) {
+                try {
+                    return new URL(String(url), window.location.href).hostname.toLowerCase() === 'api.easy-busy.cloud';
+                } catch (e) {
+                    return false;
+                }
+            }
+            // No URL, headers or token in the payload; at most one event per 30 s.
+            function reportPluginAuthError() {
+                var now = Date.now();
+                if (lastPluginAuthErrorAt !== null && now - lastPluginAuthErrorAt < authErrorThrottleMs) return;
+                lastPluginAuthErrorAt = now;
+                try {
+                    window.easybusychat.postMessage({
+                        event: 'auth_error',
+                        payload: { source: 'plugin', code: 'api_unauthorized', status: 401, generation: chatSettings.generation },
+                    });
+                } catch (e) { /* never break the plugin request */ }
+            }
+            // Observes plugin requests only; the caller always gets the original promise/response.
+            function installAuthErrorWatch() {
+                if (typeof window.fetch === 'function' && !window.fetch.__easybusyAuthWatch) {
+                    var originalFetch = window.fetch;
+                    var watchedFetch = function (input) {
+                        var request = originalFetch.apply(window, arguments);
+                        try {
+                            var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+                            if (isEasyBusyApiUrl(url) && request && typeof request.then === 'function') {
+                                request.then(function (response) {
+                                    if (response && response.status === 401) reportPluginAuthError();
+                                }, function () {});
+                            }
+                        } catch (e) { /* ignore */ }
+                        return request;
+                    };
+                    watchedFetch.__easybusyAuthWatch = true;
+                    window.fetch = watchedFetch;
+                }
+                var xhr = window.XMLHttpRequest;
+                if (xhr && xhr.prototype && typeof xhr.prototype.open === 'function' && !xhr.prototype.open.__easybusyAuthWatch) {
+                    var originalOpen = xhr.prototype.open;
+                    var watchedOpen = function (method, url) {
+                        try {
+                            this.__easybusyApiRequest = isEasyBusyApiUrl(url);
+                            if (this.__easybusyApiRequest && !this.__easybusyAuthListener && typeof this.addEventListener === 'function') {
+                                this.__easybusyAuthListener = true;
+                                this.addEventListener('loadend', function () {
+                                    if (this.__easybusyApiRequest && this.status === 401) reportPluginAuthError();
+                                });
+                            }
+                        } catch (e) { /* ignore */ }
+                        return originalOpen.apply(this, arguments);
+                    };
+                    watchedOpen.__easybusyAuthWatch = true;
+                    xhr.prototype.open = watchedOpen;
+                }
+            }
+            installAuthErrorWatch();
 
             window.showHtmlNotification = function (title, text) {
                 if (chatSettings.muted) {
@@ -571,6 +810,7 @@
             };
 
             var lastOpenedSelection = null;
+            var lastOpenedMetadata = null;
             function scalarId(value) { return value === null || value === undefined ? null : String(value); }
             function firstDefined() {
                 for (var i = 0; i < arguments.length; i++) if (arguments[i] !== null && arguments[i] !== undefined) return arguments[i];
@@ -596,82 +836,197 @@
                         accountId: accountId,
                         raw: message,
                     });
-
-                    // Trigger local HTML5 notification popup if not muted
-                    if (!chatSettings.muted) {
-                        window.showHtmlNotification(
-                            from.fullName || chat.title || 'EasyBusy Chats',
-                            body.text || message.body || chat.lastMessageText || ''
-                        );
-                    }
+                    // No page popup here: the plugin shows its own browser notification
+                    // (disableBrowserNotifications), so one message gives one popup.
+                    scheduleUnreadChanged('notification', { provider: scalarId(provider), accountId: scalarId(accountId), chatId: scalarId(chatId) });
                 },
 
                 onOpenChat: async function (payload) {
                     payload = sanitizePayload(payload);
-                    var openedChat = payload.chat || payload;
-                    var hashParams = getHashParams();
-                    lastOpenedSelection = {
-                        provider: scalarId(firstDefined(payload.provider, payload.source, openedChat.provider, hashParams.selectedProvider)),
-                        accountId: scalarId(firstDefined(payload.accountId, openedChat.accountId, hashParams.selectedAccountId)),
-                        chatId: scalarId(firstDefined(payload.chatId, openedChat.chatId, openedChat.id, hashParams.selectedChatId)),
-                    };
-                    postHostEvent('chatOpened', lastOpenedSelection);
-                    var actions = [
-                        {
-                            id: 'view_contact',
-                            label: 'Відкрити контакт',
-                            description: 'Відкрити картку контакту в BAS',
-                            callback: function (ctx) {
-                                return sendToBas('view_contact', payload).then(function (result) {
-                                    if (ctx && typeof ctx.onComplete === 'function') {
-                                        ctx.onComplete(result);
-                                    }
-                                    return result;
-                                });
-                            },
-                        },
-                        {
-                            id: 'create_contact',
-                            label: 'Створити контакт',
-                            description: 'Створити новий контакт в BAS на основі даних чату',
-                            callback: function (ctx) {
-                                return sendToBas('create_contact', payload).then(function (result) {
-                                    if (ctx && typeof ctx.onComplete === 'function') {
-                                        ctx.onComplete(result);
-                                    }
-                                    return result;
-                                });
-                            },
-                        },
-                        {
-                            id: 'link_contact',
-                            label: 'Прив\'язати контакт',
-                            description: 'Прив\'язати чат до наявного контакту в BAS',
-                            callback: function (ctx) {
-                                return sendToBas('link_contact', payload).then(function (result) {
-                                    if (ctx && typeof ctx.onComplete === 'function') {
-                                        ctx.onComplete(result);
-                                    }
-                                    return result;
-                                });
-                            },
-                        },
-                        {
-                            id: 'create_opportunity',
-                            label: 'Створити угоду',
-                            description: 'Створити угоду в BAS на основі даних чату',
-                            callback: function (ctx) {
-                                return sendToBas('create_opportunity', payload).then(function (result) {
-                                    if (ctx && typeof ctx.onComplete === 'function') {
-                                        ctx.onComplete(result);
-                                    }
-                                    return result;
-                                });
-                            },
-                        },
-                    ];
-                    return applyChatActionSettings(actions);
+                    lastOpenedSelection = selectionFromPayload(payload);
+                    lastOpenedMetadata = chatMetadataOf(payload.chat);
+                    postHostEvent('chatOpened', withChatMetadata(lastOpenedSelection, lastOpenedMetadata));
+                    var openedSelection = lastOpenedSelection;
+                    markChatOpened(openedSelection);
+                    var settings = null;
+                    if (chatSettings.dynamicChatActions) {
+                        // 1C may answer with its own list for this chat; otherwise the static one is used.
+                        settings = await requestDynamicChatActions(payload, openedSelection);
+                    }
+                    return applyChatActionSettings(settings || chatActionSettings, payload);
                 },
+
+                // Undocumented plugin callback: the chat view unmounts (closed, root unmounted).
+                onCloseChat: function (payload) {
+                    markChatClosed(selectionFromPayload(sanitizePayload(payload)));
+                },
+            };
+
+            // Same extraction for chatOpened and chat_closed: string scalars or null.
+            function selectionFromPayload(payload) {
+                var openedChat = payload.chat || payload;
+                var hashParams = getHashParams();
+                return {
+                    provider: scalarId(firstDefined(payload.provider, payload.source, openedChat.provider, hashParams.selectedProvider)),
+                    accountId: scalarId(firstDefined(payload.accountId, openedChat.accountId, hashParams.selectedAccountId)),
+                    chatId: scalarId(firstDefined(payload.chatId, openedChat.chatId, openedChat.id, hashParams.selectedChatId)),
+                };
+            }
+
+            // ── Open chat tracking (chat_closed, unread_changed, forced refresh) ──
+            // The chat open in the plugin between onOpenChat and onCloseChat. In the workspace the
+            // plugin keeps the chat view mounted when the user switches chats, so a switch posts
+            // chat_closed for the previous chat itself.
+            var openChatSelection = null;
+            // Our own refresh closes and reopens the same chat: that close is not reported
+            // unless the chat is not reopened within silentReopenMs.
+            var pendingReopen = null;
+            var silentReopenMs = 10000;
+            var unreadChangedTimer = null;
+
+            function selectionKey(selection) {
+                return JSON.stringify([String(selection.provider || '').toLowerCase(), selection.accountId, selection.chatId]);
+            }
+
+            function postChatClosed(selection) {
+                try {
+                    window.easybusychat.postMessage({ event: 'chat_closed', provider: selection.provider,
+                        accountId: selection.accountId, chatId: selection.chatId, generation: chatSettings.generation });
+                } catch (e) { /* never break the plugin */ }
+                scheduleUnreadChanged('chat_closed', selection);
+            }
+
+            function finishPendingReopen() {
+                var pending = pendingReopen;
+                pendingReopen = null;
+                if (!pending) return;
+                clearTimeout(pending.timer);
+                if (pending.closed) postChatClosed(pending.selection);
+            }
+
+            function beginSilentReopen(selection) {
+                finishPendingReopen();
+                pendingReopen = { key: selectionKey(selection), selection: selection, closed: false, timer: null };
+                pendingReopen.timer = setTimeout(finishPendingReopen, silentReopenMs);
+            }
+
+            function markChatOpened(selection) {
+                var key = selectionKey(selection);
+                if (pendingReopen && pendingReopen.key === key) {
+                    clearTimeout(pendingReopen.timer);
+                    pendingReopen = null;
+                    openChatSelection = selection;
+                    return;
+                }
+                finishPendingReopen();
+                var previous = openChatSelection;
+                if (previous && selectionKey(previous) === key) return;
+                if (previous) postChatClosed(previous);
+                openChatSelection = selection;
+                scheduleUnreadChanged('chat_opened', selection);
+            }
+
+            function markChatClosed(selection) {
+                if (!openChatSelection || selectionKey(openChatSelection) !== selectionKey(selection)) return;
+                var closed = openChatSelection;
+                openChatSelection = null;
+                if (pendingReopen && pendingReopen.key === selectionKey(closed)) { pendingReopen.closed = true; return; }
+                postChatClosed(closed);
+            }
+
+            // A hint for the UI process (it adds the counts); the last trigger wins.
+            function scheduleUnreadChanged(reason, selection) {
+                var delay = chatSettings.unreadChangedDebounceMs;
+                if (!delay) return;
+                clearTimeout(unreadChangedTimer);
+                unreadChangedTimer = setTimeout(function () {
+                    unreadChangedTimer = null;
+                    try {
+                        window.easybusychat.postMessage({ event: 'unread_changed', reason: reason, provider: selection.provider,
+                            accountId: selection.accountId, chatId: selection.chatId, generation: chatSettings.generation });
+                    } catch (e) { /* ignore */ }
+                }, delay);
+            }
+
+            function cancelUnreadChanged() {
+                if (unreadChangedTimer !== null) clearTimeout(unreadChangedTimer);
+                unreadChangedTimer = null;
+            }
+
+            // The plugin selects a chat from the selection props once per distinct value, and asks
+            // onOpenChat once per [company, provider, account, chat]. A differently spelled provider
+            // (the plugin compares it case-insensitively) makes the same chat a new selection.
+            var providerSpellingSeq = 0;
+            function respellProvider(provider, avoid) {
+                var base = String(provider || '');
+                if (!base) return base;
+                for (var attempt = 0; attempt < 64; attempt++) {
+                    var seq = ++providerSpellingSeq;
+                    var spelled = '';
+                    if (/^[0-9]+$/.test(base)) {
+                        spelled = new Array(seq % 8 + 2).join('0') + base;
+                    } else {
+                        var lower = base.toLowerCase();
+                        for (var i = 0; i < lower.length; i++) {
+                            var ch = lower.charAt(i);
+                            spelled += (seq >> (i % 30)) & 1 ? ch.toUpperCase() : ch;
+                        }
+                    }
+                    if (avoid.indexOf(spelled) === -1) return spelled;
+                }
+                return base;
+            }
+
+            function reselectionFor(selection) {
+                var avoid = [getHashParams().selectedProvider];
+                if (lastRenderSelection) avoid.push(lastRenderSelection.selectedProvider);
+                return {
+                    selectedProvider: respellProvider(selection.provider, avoid),
+                    selectedAccountId: selection.accountId || undefined,
+                    selectedChatId: selection.chatId || undefined,
+                };
+            }
+
+            // Makes the plugin query onOpenChat again for the open chat: the chat view remounts
+            // (conversation: the view is keyed by the selection; workspace: the plugin's own Escape
+            // shortcut closes the chat, the respelled selection opens it again). The root stays.
+            // The focused input is blurred first, so the plugin saves its draft as on a chat switch.
+            function refreshOpenChat() {
+                if (!chatAppRendered || !lastRenderSelection || !openChatSelection || pluginApiVersion() === null) return false;
+                var selection = openChatSelection;
+                beginSilentReopen(selection);
+                if (chatSettings.pluginOptions.view !== 'conversation') closeActiveChatInPlugin();
+                renderPlugin(reselectionFor(selection));
+                return true;
+            }
+
+            function closeActiveChatInPlugin() {
+                try {
+                    if (typeof KeyboardEvent !== 'function' || !document.dispatchEvent) return;
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+                } catch (e) { /* the chat stays open; the plugin then keeps its list */ }
+            }
+
+            // ── Draft display (SetChatDraft) ──────────────────────────────────────
+            // The UI process has already saved the draft through the API. When that chat is open,
+            // its input shows the text through the plugin's own onChange, so a later blur saves the
+            // same text again instead of an older one. Never sends, never presses a key.
+            window.easybusyHostApi = window.easybusyHostApi || {};
+            window.easybusyHostApi.applyDraft = function (draft) {
+                if (!draft || typeof draft !== 'object') throw new Error('Draft must be an object');
+                if (typeof draft.text !== 'string') throw new Error('Draft text must be a string');
+                if (!chatAppRendered) return 'not_rendered';
+                var target = { provider: scalarId(draft.provider), accountId: scalarId(draft.accountId), chatId: scalarId(draft.chatId) };
+                if (!openChatSelection || selectionKey(openChatSelection) !== selectionKey(target)) return 'not_open';
+                var container = document.getElementById('chat_container');
+                var input = container && container.querySelector ? container.querySelector('textarea[data-testid="message-input"]') : null;
+                if (!input) return 'not_open';
+                var proto = window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype;
+                var descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+                if (descriptor && descriptor.set) descriptor.set.call(input, draft.text);
+                else input.value = draft.text;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                return 'shown';
             };
 
             function showMessage(text) {
@@ -684,45 +1039,121 @@
                 if (el) { el.textContent = ''; el.style.display = 'none'; }
             }
 
+            function renderPlugin(selection) {
+                var props = {
+                    companyId: chatSettings.companyId,
+                    accessToken: chatSettings.accessToken,
+                    lang: effectivePluginLang(chatSettings.lang),
+                    selectedProvider: selection.selectedProvider,
+                    selectedChatId: selection.selectedChatId,
+                    selectedAccountId: selection.selectedAccountId,
+                    disableBrowserNotifications: chatSettings.muted,
+                    theme: pluginTheme,
+                    callbacks: chatCallbacks,
+                    onNotification: chatCallbacks.onNotification,
+                };
+                var apiKnown = pluginApiVersion() !== null;
+                Object.keys(chatSettings.pluginOptions).forEach(function (key) {
+                    // An older plugin throws on an unknown view; it renders the workspace anyway.
+                    if (key === 'view' && !apiKnown) return;
+                    props[key] = chatSettings.pluginOptions[key];
+                });
+                // authMode of the mounted root: never changed on a live root (applies on the next mount).
+                if (apiKnown && mountedAuthMode) props.authMode = mountedAuthMode;
+                window.renderChatsApp('chat_container', props);
+                lastRenderSelection = selection;
+            }
+
+            // ── Plugin load errors (plugin_load_error) ───────────────────────────
+            // At most one event per initialization attempt; no URL query, no token.
+            var loadAttempt = 0;
+            var loadErrorReportedFor = -1;
+            function sanitizeLoadErrorMessage(message) {
+                var text = typeof message === 'string' ? message : (message && message.message) || String(message || '');
+                text = text.replace(/((?:https?|wss?):\/\/[^\s?#'"]*)[?#][^\s'"]*/gi, '$1');
+                text = text.replace(/((?:access_?token|token|authorization|bearer)\s*[=:]?\s*)[^\s&'",;]+/gi, '$1[redacted]');
+                if (chatSettings.accessToken) text = text.split(chatSettings.accessToken).join('[redacted]');
+                text = text.trim();
+                return text.length > 500 ? text.slice(0, 500) : text;
+            }
+            function reportPluginLoadError(stage, message) {
+                if (loadErrorReportedFor === loadAttempt) return;
+                loadErrorReportedFor = loadAttempt;
+                try {
+                    window.easybusychat.postMessage({ event: 'plugin_load_error', stage: stage,
+                        message: sanitizeLoadErrorMessage(message), generation: chatSettings.generation });
+                } catch (e) { /* ignore */ }
+            }
+            function pluginLoadError(stage, userMessage, detail) {
+                var error = new Error(userMessage);
+                error.stage = stage;
+                error.detail = detail === undefined ? userMessage : detail;
+                return error;
+            }
+
+            // Resolves when renderChatsApp exists: window.chatsPluginReady (loader) when present,
+            // polling for older loaders, 30 s at most.
+            function waitForPlugin() {
+                return new Promise(function (resolve, reject) {
+                    var done = false;
+                    var elapsed = 0;
+                    var interval = null;
+                    function finish(error) {
+                        if (done) return;
+                        done = true;
+                        clearInterval(interval);
+                        if (window.removeEventListener) window.removeEventListener('chatsPluginLoadError', onLoadError);
+                        if (error) reject(error); else resolve();
+                    }
+                    function loaderFailed(detail) {
+                        // A plugin that still published renderChatsApp is rendered like before.
+                        if (typeof window.renderChatsApp === 'function') finish();
+                        else finish(pluginLoadError('loader', 'Помилка завантаження плагіну чату', detail));
+                    }
+                    function onLoadError(event) { loaderFailed(event && event.detail); }
+                    if (window.addEventListener) window.addEventListener('chatsPluginLoadError', onLoadError);
+                    var ready = window.chatsPluginReady;
+                    if (ready && typeof ready.then === 'function') {
+                        ready.then(function () {
+                            if (typeof window.renderChatsApp === 'function') finish();
+                        }, function (error) { loaderFailed(error && error.message ? error.message : String(error)); });
+                    }
+                    interval = setInterval(function () {
+                        elapsed += 100;
+                        if (window.renderChatsApp) { finish(); return; }
+                        if (elapsed >= 30000) finish(pluginLoadError('timeout', 'Чат не завантажився протягом 30 секунд'));
+                    }, 100);
+                });
+            }
+
             var initialization = null;
             var configLoading = null;
             function initializeChat() {
                 if (initialization) return initialization;
-                initialization = new Promise(function (resolve, reject) {
-                    var elapsed = 0;
-                    var interval = setInterval(function () {
-                        elapsed += 100;
-                        if (!window.renderChatsApp) {
-                            if (elapsed >= 30000) { clearInterval(interval); reject(new Error('Чат не завантажився протягом 30 секунд')); }
-                            return;
-                        }
-                        clearInterval(interval);
-                        try {
-                            if (chatAppRendered && window.unmountChatsApp) window.unmountChatsApp('chat_container');
-                            chatAppRendered = false;
-                            lastOpenedSelection = null;
-                            var hashParams = getHashParams();
-                            try { window.localStorage.setItem('token', chatSettings.accessToken); } catch (e) { console.warn('localStorage unavailable'); }
-                            window.renderChatsApp('chat_container', {
-                                companyId: chatSettings.companyId,
-                                accessToken: chatSettings.accessToken,
-                                lang: chatSettings.lang,
-                                selectedProvider: hashParams.selectedProvider,
-                                selectedChatId: hashParams.selectedChatId,
-                                selectedAccountId: hashParams.selectedAccountId,
-                                selectedPhone: hashParams.selectedPhone,
-                                disableBrowserNotifications: chatSettings.muted,
-                                callbacks: chatCallbacks,
-                                onNotification: chatCallbacks.onNotification,
-                            });
-                            chatAppRendered = true;
-                            hideMessage();
-                            postHostEvent('reactReady', { companyId: chatSettings.companyId, hash: window.location.hash });
-                            postHostEvent('navigationCompleted', { hash: window.location.hash, companyId: chatSettings.companyId });
-                            resolve(true);
-                        } catch (error) { reject(error); }
-                    }, 100);
+                loadAttempt++;
+                initialization = waitForPlugin().then(function () {
+                    try {
+                        if (chatAppRendered && window.unmountChatsApp) window.unmountChatsApp('chat_container');
+                        chatAppRendered = false;
+                        // The unmount closed the chat view; an older plugin without onCloseChat is covered here.
+                        finishPendingReopen();
+                        if (openChatSelection) { var closed = openChatSelection; openChatSelection = null; postChatClosed(closed); }
+                        lastOpenedSelection = null;
+                        lastOpenedMetadata = null;
+                        mountedAuthMode = pluginAuthModeFor(chatSettings.authMode);
+                        if (mountedAuthMode === 'legacy-storage') writeLegacyToken(chatSettings.accessToken);
+                        else removeStaleToken();
+                        renderPlugin(getHashParams());
+                    } catch (error) {
+                        throw pluginLoadError('render', error && error.message ? error.message : 'Не вдалося відкрити чат');
+                    }
+                    chatAppRendered = true;
+                    hideMessage();
+                    postHostEvent('reactReady', { companyId: chatSettings.companyId, hash: window.location.hash });
+                    postHostEvent('navigationCompleted', { hash: window.location.hash, companyId: chatSettings.companyId });
+                    return true;
                 }).catch(function (error) {
+                    reportPluginLoadError(error.stage || 'render', error.detail !== undefined ? error.detail : error.message);
                     showMessage(error.message || 'Не вдалося відкрити чат');
                     postHostEvent('error', { code: 'chat_initialization_failed' });
                     throw error;
@@ -742,14 +1173,27 @@
                     chatSettings.accessToken = config.accessToken;
                     chatSettings.generation = Number(config.generation || 1);
                     if (Array.isArray(config.chatMenuActions)) { window.setChatMenuActions(config.chatMenuActions); }
+                    // Applied before the first renderChatsApp; an invalid value keeps the defaults.
+                    if (config.webPluginSettings) {
+                        try { window.setWebPluginSettings(config.webPluginSettings); } catch (e) { console.warn('Web plugin settings ignored'); }
+                    }
                     if (document.getElementById('easybusy-loader-script')) return initializeChat();
+                    loadAttempt++;
                     return new Promise(function (resolve, reject) {
                         var script = document.createElement('script');
                         script.id = 'easybusy-loader-script';
                         script.src = chatSettings.pluginUrl;
-                        var deadline = setTimeout(function () { script.onload = null; script.onerror = null; if (script.remove) script.remove(); reject(new Error('Перевищено час завантаження плагіну')); }, 30000);
+                        var deadline = setTimeout(function () {
+                            script.onload = null; script.onerror = null; if (script.remove) script.remove();
+                            reportPluginLoadError('timeout', 'Loader script was not loaded within 30 seconds');
+                            reject(new Error('Перевищено час завантаження плагіну'));
+                        }, 30000);
                         script.onload = function () { clearTimeout(deadline); initializeChat().then(resolve, reject); };
-                        script.onerror = function () { clearTimeout(deadline); if (script.remove) script.remove(); reject(new Error('Помилка завантаження плагіну чату')); };
+                        script.onerror = function () {
+                            clearTimeout(deadline); if (script.remove) script.remove();
+                            reportPluginLoadError('loader', 'Loader script failed to load');
+                            reject(new Error('Помилка завантаження плагіну чату'));
+                        };
                         document.head.appendChild(script);
                     });
                 }).catch(function (error) { showMessage(error.message || 'Помилка отримання налаштувань'); throw error; })
@@ -769,13 +1213,20 @@
 
             window.hostNavigating = false;
             window.navigateChat = function (hash) {
+                if (typeof hash !== 'string' || !hash) return Promise.reject(new Error('Navigation value is empty'));
+                if (/^[a-z][a-z0-9+.-]*:\/\//i.test(hash)) {
+                    var url = new URL(hash);
+                    if (url.protocol !== 'https:' && url.protocol !== 'http:') return Promise.reject(new Error('Unsupported navigation URL'));
+                    if (!url.hash) return Promise.reject(new Error('Navigation URL must contain a chat fragment'));
+                    hash = url.hash;
+                }
                 var normalized = hash.charAt(0) === '#' ? hash : '#' + hash;
                 var params = new URLSearchParams(normalized.slice(1));
                 if (window.location.hash === normalized && lastOpenedSelection &&
-                    lastOpenedSelection.provider === params.get('provider') &&
+                    String(lastOpenedSelection.provider || '').toLowerCase() === String(params.get('provider') || '').toLowerCase() &&
                     lastOpenedSelection.accountId === (params.get('accountid') || params.get('companyid')) &&
                     lastOpenedSelection.chatId === params.get('chatid')) {
-                    postHostEvent('chatOpened', lastOpenedSelection);
+                    postHostEvent('chatOpened', withChatMetadata(lastOpenedSelection, lastOpenedMetadata));
                     return Promise.resolve(true);
                 }
                 cancelPendingActions('Чат змінено');

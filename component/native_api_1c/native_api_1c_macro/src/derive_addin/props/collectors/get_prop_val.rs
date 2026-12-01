@@ -33,7 +33,7 @@ impl<'a> FromIterator<(usize, &'a PropDesc)> for GetPropValCollector {
             } else {
                 quote! { self.#prop_ident }
             };
-            let prop_setter = expr_to_os_value(&expression, &prop_desc.ty, false);
+            let prop_setter = expr_to_os_value(&expression, &prop_desc.ty);
             body.extend(quote! {
                 if num == #prop_index {
                     return Ok(#prop_setter);

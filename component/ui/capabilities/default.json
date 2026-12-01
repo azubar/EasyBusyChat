@@ -1,15 +1,8 @@
 {
   "identifier": "default",
-  "description": "Default capabilities for EasyBusyUI",
+  "description": "Default capabilities for EasyBusyUI: the page (and the remote chat plugin it hosts) may only post messages and read its configuration; the window is controlled from Rust",
   "windows": ["main"],
   "permissions": [
-    "core:default",
-    "core:window:default",
-    "core:window:allow-show",
-    "core:window:allow-hide",
-    "core:window:allow-set-focus",
-    "core:window:allow-set-size",
-    "core:window:allow-set-position",
     "allow-on-webview-message",
     "allow-get-config"
   ]

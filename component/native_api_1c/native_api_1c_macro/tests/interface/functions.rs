@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
 use native_api_1c::native_api_1c_core::{
-    ffi::{
-        connection::Connection,
-        string_utils::{os_string, os_string_nil},
-    },
+    ffi::{connection::Connection, string_utils::os_string},
     interface::{AddInWrapper, ParamValue, ParamValues},
 };
 use native_api_1c_macro::AddIn;
@@ -122,7 +119,7 @@ fn test_get_n_params(add_in: TestAddIn, #[case] method_i: usize, #[case] n_param
 #[case(1, 0, None)]
 #[case(1, 1, Some(ParamValue::I32(DEFAULT_VALUE)))]
 #[case(1, 42, None)]
-#[case(2, 0, Some(ParamValue::String(os_string_nil(OUT_STR))))]
+#[case(2, 0, Some(ParamValue::String(os_string(OUT_STR))))]
 #[case(2, 42, None)]
 #[case(3, 0, None)]
 fn test_get_param_def_value(
@@ -182,4 +179,50 @@ fn test_call_out_function(mut add_in: TestAddIn) {
     let result = add_in.call_as_proc(2, &mut params);
     assert!(result.is_ok());
     assert_eq!(params[0], ParamValue::String(os_string("Hello, 1C!")));
+}
+
+#[derive(AddIn)]
+struct StringAddIn {
+    #[add_in_con]
+    connection: Arc<Option<&'static Connection>>,
+
+    #[add_in_func(name = "Ping", name_ru = "Пинг")]
+    #[returns(ty = Str)]
+    pub ping: fn(&Self) -> String,
+
+    #[add_in_func(name = "Echo", name_ru = "Эхо")]
+    #[arg(ty = Str, default = OUT_STR)]
+    #[returns(ty = Str, result)]
+    pub echo: fn(&Self, String) -> Result<String, ()>,
+}
+
+#[fixture]
+fn string_add_in() -> StringAddIn {
+    StringAddIn {
+        connection: Arc::new(None),
+        ping: |_| "pong".to_string(),
+        echo: |_, value| Ok(value),
+    }
+}
+
+// 1C reads wstrLen as the string length, so returned strings and default
+// values must not carry the terminating NUL (СтрДлина(Пинг()) must be 4).
+#[rstest]
+fn returned_strings_have_no_terminating_nul(mut string_add_in: StringAddIn) {
+    let mut params = ParamValues::new(vec![]);
+    let result = string_add_in.call_as_func(0, &mut params);
+    assert_eq!(result, Ok(ParamValue::String(os_string("pong"))));
+    let ParamValue::String(value) = result.unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(value.len(), 4);
+
+    let mut params = ParamValues::new(vec![ParamValue::String(os_string("hi"))]);
+    let result = string_add_in.call_as_func(1, &mut params);
+    assert_eq!(result, Ok(ParamValue::String(os_string("hi"))));
+
+    assert_eq!(
+        string_add_in.get_param_def_value(1, 0),
+        Some(ParamValue::String(os_string(OUT_STR)))
+    );
 }

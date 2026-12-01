@@ -31,13 +31,13 @@ fn profile_probe(app: &tauri::AppHandle, label: &str, stage: &str, value: &str, 
             }
             let all_ready = { let mut ready = state.ready.lock().unwrap(); ready.insert(label.into()); ready.len() == 2 };
             if all_ready {
-                evaluate(&app, "a", "localStorage.setItem('token','synthetic-a'); document.cookie='token=synthetic-a; path=/; max-age=86400'; report('written-a');");
+                evaluate(app, "a", "localStorage.setItem('token','synthetic-a'); document.cookie='token=synthetic-a; path=/; max-age=86400'; report('written-a');");
             }
         }
-        "written-a" => evaluate(&app, "b", "localStorage.setItem('token','synthetic-b'); document.cookie='token=synthetic-b; path=/; max-age=86400'; report('written-b');"),
+        "written-a" => evaluate(app, "b", "localStorage.setItem('token','synthetic-b'); document.cookie='token=synthetic-b; path=/; max-age=86400'; report('written-b');"),
         "written-b" => {
-            evaluate(&app, "a", "report('read');");
-            evaluate(&app, "b", "report('read');");
+            evaluate(app, "a", "report('read');");
+            evaluate(app, "b", "report('read');");
         }
         "read" => {
             if value != format!("synthetic-{label}|synthetic-{label}") {

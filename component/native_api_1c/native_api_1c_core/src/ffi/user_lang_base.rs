@@ -29,6 +29,9 @@ unsafe extern "system" fn set_user_interface_language_code<T: AddInWrapper>(
     lang: *const u16,
 ) {
     guard_unwind(|| unsafe {
+        if lang.is_null() {
+            return;
+        }
         let component = this.get_component();
         let lang = get_str(lang);
         component.addin.set_user_interface_language_code(lang)

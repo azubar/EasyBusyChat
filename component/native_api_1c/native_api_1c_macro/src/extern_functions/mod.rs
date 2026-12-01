@@ -39,10 +39,16 @@ pub fn extern_functions(input: proc_macro::TokenStream) -> proc_macro::TokenStre
         })
     }
     let get_class_object_body = quote! {
-        match *name as u8 {
-            #get_class_object_body
-            _ => 0,
+        if name.is_null() || component.is_null() {
+            return 0;
         }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match *name as u8 {
+                #get_class_object_body
+                _ => 0,
+            }
+        }))
+        .unwrap_or(0)
     };
 
     let names = ASCII_LOWER[..extern_add_ins.components.len()]

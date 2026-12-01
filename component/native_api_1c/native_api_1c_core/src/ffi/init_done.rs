@@ -12,18 +12,22 @@ pub struct InitDoneBaseVTable<T: AddInWrapper> {
     dtor: usize,
     #[cfg(target_family = "unix")]
     dtor2: usize,
-    init: unsafe extern "system" fn(&mut This<T>, &'static Connection) -> bool,
+    init: unsafe extern "system" fn(&mut This<T>, *const Connection) -> bool,
     set_mem_manager:
-        unsafe extern "system" fn(&mut This<T>, &'static MemoryManager) -> bool,
+        unsafe extern "system" fn(&mut This<T>, *const MemoryManager) -> bool,
     get_info: unsafe extern "system" fn(&mut This<T>) -> c_long,
     done: unsafe extern "system" fn(&mut This<T>),
 }
 
 unsafe extern "system" fn init<T: AddInWrapper>(
     this: &mut This<T>,
-    interface: &'static Connection,
+    interface: *const Connection,
 ) -> bool {
     guard_unwind(|| unsafe {
+        // The platform keeps the connection alive until Done.
+        let Some(interface) = interface.as_ref() else {
+            return false;
+        };
         let component = this.get_component();
         component.addin.init(interface)
     })
@@ -31,9 +35,13 @@ unsafe extern "system" fn init<T: AddInWrapper>(
 
 unsafe extern "system" fn set_mem_manager<T: AddInWrapper>(
     this: &mut This<T>,
-    mem: &'static MemoryManager,
+    mem: *const MemoryManager,
 ) -> bool {
     guard_unwind(|| unsafe {
+        // The platform keeps the memory manager alive until Done.
+        let Some(mem) = mem.as_ref() else {
+            return false;
+        };
         let component = this.get_component();
         component.memory_manager_ptr = Some(mem);
         true

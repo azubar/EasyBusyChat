@@ -5,6 +5,7 @@ pub mod ipc;
 #[path = "../../addin/src/logger.rs"]
 pub mod logger;
 pub mod profile;
+pub mod token_refresh;
 
 use serde_json::Value;
 use std::sync::Mutex;
@@ -22,6 +23,9 @@ pub struct ChatConfig {
     pub generation: u64,
     #[serde(rename = "chatMenuActions", default)]
     pub chat_menu_actions: Option<Value>,
+    /// lang, muted and theme, already validated and merged by the DLL.
+    #[serde(rename = "webPluginSettings", default)]
+    pub web_plugin_settings: Option<Value>,
 }
 
 fn default_generation() -> u64 {
@@ -35,6 +39,79 @@ pub struct AppState {
     pub pipe_server: Mutex<Option<ipc::PipeServer>>,
     pub config: Mutex<Option<ChatConfig>>,
     pub api_operations: Mutex<api_operations::ApiOperations>,
+    /// Token applied by setAccessToken in this process; a later setConfig carrying it passes
+    /// the auth-profile check (the WebView2 profile stays the one chosen at UI start).
+    pub rotated_token: Mutex<Option<RotatedAccessToken>>,
+    /// True between the page's reactReady and the next webviewReady (page re-initialising).
+    pub page_ready: std::sync::atomic::AtomicBool,
+    /// SetDraft operations waiting for the page's applyDraft answer (`hostDraftApplied`).
+    pub draft_acks: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<String>>>,
+    /// Coalesces providers fetches that enrich `unread_changed` events.
+    pub unread_refresh: Mutex<commands::UnreadRefresh>,
+    /// Refresh credentials (SetRefreshToken) and single-flight access-token refresh (0.8.0).
+    pub refresher: token_refresh::TokenRefresher,
+    /// Commands handed to page JavaScript; only their commandResult is accepted from the page.
+    pub page_operations: Mutex<ipc::PageOperations>,
+}
+
+impl AppState {
+    pub fn new(
+        auth_profile: easy_busy_chat_ipc_protocol::auth_profile::AuthProfile,
+        pipe_name: String,
+    ) -> Self {
+        Self {
+            auth_profile,
+            pipe_name,
+            pipe_server: Mutex::new(None),
+            config: Mutex::new(None),
+            api_operations: Mutex::new(api_operations::ApiOperations::default()),
+            rotated_token: Mutex::new(None),
+            page_ready: std::sync::atomic::AtomicBool::new(false),
+            draft_acks: Mutex::new(std::collections::HashMap::new()),
+            unread_refresh: Mutex::new(commands::UnreadRefresh::default()),
+            refresher: token_refresh::TokenRefresher::default(),
+            page_operations: Mutex::new(ipc::PageOperations::default()),
+        }
+    }
+}
+
+/// Access token accepted through setAccessToken for the api/company of the config at that time.
+/// No Debug/Serialize on purpose: it holds a credential.
+#[derive(Clone)]
+pub struct RotatedAccessToken {
+    api_base_url: String,
+    company_id: String,
+    access_token: String,
+}
+
+impl RotatedAccessToken {
+    pub fn for_config(config: &ChatConfig) -> Self {
+        Self {
+            api_base_url: config.api_base_url.clone(),
+            company_id: config.company_id.clone(),
+            access_token: config.access_token.clone(),
+        }
+    }
+
+    fn matches(&self, config: &ChatConfig) -> bool {
+        self.api_base_url == config.api_base_url
+            && self.company_id == config.company_id
+            && self.access_token == config.access_token
+    }
+}
+
+/// setConfig auth check: the bootstrap profile, or a token rotated in this process for the
+/// same api/company.
+pub fn auth_context_accepted(
+    profile: &easy_busy_chat_ipc_protocol::auth_profile::AuthProfile,
+    rotated: Option<&RotatedAccessToken>,
+    config: &ChatConfig,
+) -> bool {
+    profile.accepts(
+        &config.api_base_url,
+        &config.company_id,
+        &config.access_token,
+    ) || rotated.is_some_and(|rotated| rotated.matches(config))
 }
 
 fn init_logging() {
@@ -119,17 +196,10 @@ pub fn run() {
 
     // 3. Tauri Builder
     tauri::Builder::default()
-        .manage(AppState {
-            auth_profile,
-            pipe_name: pipe_name.clone(),
-            pipe_server: Mutex::new(None),
-            config: Mutex::new(None),
-            api_operations: Mutex::new(api_operations::ApiOperations::default()),
-        })
+        .manage(AppState::new(auth_profile, pipe_name.clone()))
         .invoke_handler(tauri::generate_handler![
             commands::on_webview_message,
             commands::get_config,
-            commands::resolve_contact_chat,
         ])
         .setup(move |app| {
             for config in app.config().app.windows.clone() {
@@ -149,4 +219,45 @@ pub fn run() {
         })
         .run(context)
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod rotated_token_tests {
+    use super::*;
+    use easy_busy_chat_ipc_protocol::auth_profile::AuthProfile;
+
+    fn config(api: &str, company: &str, token: &str) -> ChatConfig {
+        ChatConfig {
+            company_id: company.into(),
+            access_token: token.into(),
+            api_base_url: api.into(),
+            generation: 1,
+            chat_menu_actions: None,
+            web_plugin_settings: None,
+        }
+    }
+
+    #[test]
+    fn rotated_token_is_accepted_only_for_same_api_and_company() {
+        let profile = AuthProfile::for_context("https://api.test", "company", "synthetic-a");
+        let original = config("https://api.test", "company", "synthetic-a");
+        let rotated_config = config("https://api.test", "company", "synthetic-b");
+        assert!(auth_context_accepted(&profile, None, &original));
+        assert!(!auth_context_accepted(&profile, None, &rotated_config));
+
+        let rotated = RotatedAccessToken::for_config(&rotated_config);
+        assert!(auth_context_accepted(
+            &profile,
+            Some(&rotated),
+            &rotated_config
+        ));
+        assert!(auth_context_accepted(&profile, Some(&rotated), &original));
+        for other in [
+            config("https://api.test", "company", "synthetic-c"),
+            config("https://api.test", "other", "synthetic-b"),
+            config("https://other.test", "company", "synthetic-b"),
+        ] {
+            assert!(!auth_context_accepted(&profile, Some(&rotated), &other));
+        }
+    }
 }

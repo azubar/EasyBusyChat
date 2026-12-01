@@ -45,16 +45,11 @@ where
         })
 }
 
-pub fn expr_to_os_value(
-    expr: &TokenStream,
-    ty: &ParamType,
-    string_nil: bool,
-) -> proc_macro2::TokenStream {
-    let os_string_fn = if string_nil {
-        quote! {native_api_1c::native_api_1c_core::ffi::string_utils::os_string_nil}
-    } else {
-        quote! {native_api_1c::native_api_1c_core::ffi::string_utils::os_string}
-    };
+/// Wraps `expr` into `ParamValue`. Strings are stored without a terminating
+/// NUL: the length reported to 1C (`wstrLen`) must not include it, and
+/// `TVariant::update_to_str` writes the terminator after the data itself.
+pub fn expr_to_os_value(expr: &TokenStream, ty: &ParamType) -> proc_macro2::TokenStream {
+    let os_string_fn = quote! {native_api_1c::native_api_1c_core::ffi::string_utils::os_string};
     match ty {
         ParamType::String => quote! {
             {

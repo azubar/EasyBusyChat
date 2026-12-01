@@ -43,11 +43,13 @@ struct ConnectionVTable {
         *const u16,
         c_long,
     ) -> bool,
+    // bool Read(WCHAR_T* wszPropName, tVariant* pVal, long* pErrCode,
+    //           WCHAR_T** errDescriptor)
     read: unsafe extern "system" fn(
         &Connection,
         *mut u16,
         &mut TVariant,
-        c_long,
+        *mut c_long,
         *mut *mut u16,
     ) -> bool,
     write:

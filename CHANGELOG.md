@@ -1,5 +1,17 @@
 # Зміни
 
+## Native API-компонента 0.8.2
+
+Джерела компоненти оновлено з 0.6.1 до 0.8.2; розширення лишаються 0.8.3. Опис методів, подій і кодів результатів — у [docs/component-api.md](docs/component-api.md), розділи 7–13.
+
+- 0.8.2: виправлено CSP вікна UI. Стилі, які вебплагін створює сам, більше не блокуються (стилі сторінки винесено в `ui/frontend/app.css`); внутрішній IPC Tauri дозволено в `connect-src` без резервного каналу та помилок у консолі. Дозволено HTTPS-ресурси `easy-busy.chat`, `easy-busy.cloud` та їхніх піддоменів; інші джерела, `http:` і `ws:` блокуються. `'unsafe-inline'` лишився тільки для стилів, додано `object-src 'none'` і `base-uri 'self'`. Методи, події та формат даних 0.8.1 не змінені.
+- 0.8.1: окремі DLL для Windows 7 SP1 / Windows Server 2008 R2 SP1 (x86/x64) з перевіркою імпортів Windows 8+; VERSIONINFO у DLL. Рядки методів без завершального `Символ(0)`. Процес UI у job object, захищений канал UI (випадкове ім'я, перевірка PID сервера, заборона віддалених клієнтів), заборона HTTP-переспрямувань, одна сесія WinHTTP на процес. Обмеження розмірів подій і результатів (`result_too_large`), виправлення черги push-подій, продовження токена та повторного `Init`.
+- 0.8.0: метадані, призначення й теги чату, користувачі компанії, позначка прочитання (`GetChatMetadata`, `SetChatMetadata`, `AssignChat`, `UnassignChat`, `GetChatAssignment`, `AddChatTag`, `RemoveChatTag`, `GetTags`, `GetCompanyUsers`, `MarkChatRead`); продовження токена (`SetRefreshToken`, `RefreshAccessToken`, подія `token_refreshed`); `notificationSound`; провайдер TikTok.
+- 0.7.1: `GetUnreadCounts`, `SetDraft`; події `chat_closed`, `plugin_load_error`, `unread_changed`; порожня відповідь HTTP 200 трактується як `api_unauthorized`.
+- 0.7.0: `SetAccessToken` без перезапуску UI; методи вебхуків; довільні та динамічні дії меню чату (`chat_actions_request`); подія `auth_error`; нові поля `SetWebPluginSettings`, токен за замовчуванням тримається лише в пам'яті сторінки (`authMode: "memory"`).
+- 0.6.6: `SetWebPluginSettings` — мова, сповіщення та оформлення вебплагіна з частковим оновленням.
+- 0.6.4–0.6.5: відкриття нового номера ViberPersonal через створення контакту, необов'язковий `contactName`, нормалізація `provider` і телефону, виправлення відкриття чатів ViberPersonal.
+
 ## Поточні джерела: розширення 0.8.3, компонента 0.6.1
 
 - Обидва розширення та Native API-компонента розміщені в одному репозиторії. Складання і локальні перевірки використовують відносні шляхи.

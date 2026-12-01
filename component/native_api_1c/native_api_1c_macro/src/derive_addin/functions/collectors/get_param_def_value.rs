@@ -35,7 +35,7 @@ impl<'a> FromIterator<(usize, &'a FuncDesc)> for GetParamDefValueCollector {
                     continue;
                 };
 
-                let expr = expr_to_os_value(expr, ty, true);
+                let expr = expr_to_os_value(expr, ty);
                 func_body.extend(quote! {
                     if param_num == #arg_index  {
                         return Some(#expr);

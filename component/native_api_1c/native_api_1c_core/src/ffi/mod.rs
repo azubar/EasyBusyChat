@@ -94,6 +94,9 @@ unsafe extern "system" fn destroy<T: AddInWrapper>(
     component: *mut *mut Component<T>,
 ) {
     guard_unwind(|| unsafe {
+        if component.is_null() || (*component).is_null() {
+            return;
+        }
         let comp = Box::from_raw(*component);
         drop(comp);
     });
@@ -110,6 +113,9 @@ pub unsafe fn create_component<T: AddInWrapper>(
     component: *mut *mut c_void,
     addin: T,
 ) -> c_long {
+    if component.is_null() {
+        return 0;
+    }
     guard_unwind(|| unsafe {
         let c = Box::new(Component {
             init_done_ptr: Default::default(),
@@ -142,6 +148,12 @@ pub unsafe fn destroy_component(component: *mut *mut c_void) -> c_long {
         destroy: unsafe extern "system" fn(*mut *mut c_void),
     }
 
+    if component.is_null() {
+        return -1;
+    }
+    if (*component).is_null() {
+        return 0;
+    }
     guard_unwind(|| unsafe {
         let wrapper = *component as *mut ComponentWrapper;
         let wrapper = &mut *wrapper;
@@ -161,5 +173,14 @@ mod tests {
         let result = guard_unwind(|| -> bool { panic!("must not cross FFI") });
 
         assert!(!result);
+    }
+
+    #[test]
+    fn destroy_component_rejects_null_pointers() {
+        unsafe {
+            assert_eq!(super::destroy_component(std::ptr::null_mut()), -1);
+            let mut component = std::ptr::null_mut();
+            assert_eq!(super::destroy_component(&mut component), 0);
+        }
     }
 }

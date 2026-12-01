@@ -1,7 +1,13 @@
+use crate::chat_ops::ChatOpRequest;
 use crate::contact_identity::NormalizedIdentity;
+use crate::draft::DraftRequest;
 use crate::event_queue::EventQueue;
-use crate::ipc::{PipeClient, SafeHandle};
+use crate::ipc::PipeClient;
 use crate::operations::OperationStore;
+use crate::process::UiProcess;
+use crate::token_refresh::{credentials_payload, refresh_auth_error_event, RefreshCredentials};
+use crate::web_plugin_settings::{effective_plugin_lang, WebPluginSettings};
+use crate::webhook::WebhookRequest;
 use native_api_1c::native_api_1c_core::ffi::connection::Connection;
 use parking_lot::RwLock;
 use serde::Serialize;
@@ -15,6 +21,7 @@ const COMMAND_QUEUE_CAPACITY: usize = 256;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const API_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const NAVIGATION_RETRY_AFTER: Duration = Duration::from_secs(12);
 
 #[derive(Clone)]
 pub struct RuntimeConfig {
@@ -29,6 +36,8 @@ pub struct RuntimeConfig {
 pub enum WorkerAction {
     Configure(RuntimeConfig),
     SetChatMenuActions(Value),
+    /// Sends the stored web plugin settings to a connected UI; without one they wait for Open.
+    ApplyWebPluginSettings,
     Open,
     OpenChat {
         account_id: String,
@@ -49,6 +58,19 @@ pub enum WorkerAction {
         contact_name: String,
         chat_type: i32,
     },
+    /// Replaces the access token of the stored configuration and of a connected UI.
+    SetAccessToken(String),
+    Webhook(WebhookRequest),
+    /// GET /{companyId}/providers through the UI process, without showing the window.
+    GetUnreadCounts,
+    /// Saves (POST) or clears (DELETE) a chat draft; never sends a message.
+    SetDraft(DraftRequest),
+    /// 0.8.0 chat metadata / assignment / tag / user / read operations (pipe `chatOperation`).
+    ChatOperation(ChatOpRequest),
+    /// Hands the refresh credentials stored by SetRefreshToken to a connected UI.
+    SyncRefreshToken,
+    /// POST /plugin/{integrationClient}/auth/refreshtoken through the UI process.
+    RefreshAccessToken,
     Send {
         action: &'static str,
         payload: Option<Value>,
@@ -101,6 +123,8 @@ impl ChatSelection {
 
 pub struct SharedState {
     pub connected: Arc<AtomicBool>,
+    /// Id of the pipe connection allowed to update `connected` and the readiness flags.
+    pub pipe_connection: Arc<AtomicU64>,
     pub generation: AtomicU64,
     pub readiness: RwLock<ReadinessSnapshot>,
     pub operations: OperationStore,
@@ -111,13 +135,24 @@ pub struct SharedState {
     pub webview_ready: Arc<AtomicBool>,
     pub browser_ready: Arc<AtomicBool>,
     pub chat_selection: Arc<RwLock<Option<ChatSelection>>>,
+    /// The single settings state for SetWebPluginSettings and MuteNotifications. It belongs to
+    /// the component instance, so Close/Open and a repeated Init keep it.
+    pub web_plugin_settings: RwLock<WebPluginSettings>,
+    /// SetRefreshToken credentials (memory only; Init clears them). Sent to the UI with
+    /// setConfig and setRefreshToken so it can refresh the access token on its own.
+    pub refresh_credentials: RwLock<Option<RefreshCredentials>>,
     shutdown_requested: AtomicBool,
+    push_connection: RwLock<Arc<Option<&'static Connection>>>,
+    /// The connected UI pipe, shared with the reply lane so answers to chat actions
+    /// do not wait behind a long open/resolve operation on the command worker.
+    live_pipe: RwLock<Option<Arc<PipeClient>>>,
 }
 
 impl SharedState {
     pub fn new() -> Self {
         Self {
             connected: Arc::new(AtomicBool::new(false)),
+            pipe_connection: Arc::new(AtomicU64::new(0)),
             generation: AtomicU64::new(0),
             readiness: RwLock::new(ReadinessSnapshot::default()),
             operations: OperationStore::new(),
@@ -128,11 +163,16 @@ impl SharedState {
             webview_ready: Arc::new(AtomicBool::new(false)),
             browser_ready: Arc::new(AtomicBool::new(false)),
             chat_selection: Arc::new(RwLock::new(None)),
+            web_plugin_settings: RwLock::new(WebPluginSettings::default()),
+            refresh_credentials: RwLock::new(None),
             shutdown_requested: AtomicBool::new(false),
+            push_connection: RwLock::new(Arc::new(None)),
+            live_pipe: RwLock::new(None),
         }
     }
 
     pub fn set_push_events_enabled(&self, enabled: bool) {
+        self.events.set_push_enabled(enabled);
         self.push_events_enabled.store(enabled, Ordering::Release);
         self.external_events_ready.store(enabled, Ordering::Release);
     }
@@ -199,15 +239,35 @@ pub struct EnqueueError {
 
 pub struct WorkerHandle {
     sender: mpsc::SyncSender<WorkerCommand>,
+    reply_sender: Option<mpsc::SyncSender<(String, Value)>>,
     pub shared: Arc<SharedState>,
     thread: Option<JoinHandle<()>>,
     done: Option<mpsc::Receiver<()>>,
+    dispatcher_thread: Option<JoinHandle<()>>,
+    reply_thread: Option<JoinHandle<()>>,
 }
 
 impl WorkerHandle {
     pub fn start(shared: Arc<SharedState>) -> anyhow::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
         let (done_sender, done_receiver) = mpsc::sync_channel(1);
+        let dispatcher_shared = shared.clone();
+        let dispatcher_thread = std::thread::Builder::new()
+            .name("external-event-dispatcher".into())
+            .spawn(move || dispatch_host_events(&dispatcher_shared))?;
+        let (reply_sender, reply_receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
+        let reply_shared = shared.clone();
+        let reply_thread = match std::thread::Builder::new()
+            .name("easybusy-reply-lane".into())
+            .spawn(move || reply_loop(reply_receiver, &reply_shared))
+        {
+            Ok(thread) => thread,
+            Err(error) => {
+                shared.shutdown_requested.store(true, Ordering::Release);
+                let _ = dispatcher_thread.join();
+                return Err(error.into());
+            }
+        };
         let worker_shared = shared.clone();
         let thread = std::thread::Builder::new()
             .name("easybusy-command-worker".to_string())
@@ -216,14 +276,58 @@ impl WorkerHandle {
                 worker_loop(receiver, &worker_shared, &mut runtime);
                 runtime.shutdown(&worker_shared);
                 let _ = done_sender.try_send(());
-            })?;
+            });
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(error) => {
+                shared.shutdown_requested.store(true, Ordering::Release);
+                let _ = dispatcher_thread.join();
+                let _ = reply_thread.join();
+                return Err(error.into());
+            }
+        };
 
         Ok(Self {
             sender,
+            reply_sender: Some(reply_sender),
             shared,
             thread: Some(thread),
             done: Some(done_receiver),
+            dispatcher_thread: Some(dispatcher_thread),
+            reply_thread: Some(reply_thread),
         })
+    }
+
+    /// Sends a PostMessage payload on the reply lane when the UI pipe is already connected.
+    /// Returns None when it must go through the ordinary command queue instead
+    /// (UI not started yet), which keeps the previous queued-until-open behaviour.
+    pub fn enqueue_reply(&self, payload: Value) -> Option<Result<String, EnqueueError>> {
+        let sender = self.reply_sender.as_ref()?;
+        if !self
+            .shared
+            .live_pipe
+            .read()
+            .as_ref()
+            .is_some_and(|client| client.is_connected())
+        {
+            return None;
+        }
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        let operation_id = self.shared.operations.create("postMessage", generation);
+        match sender.try_send((operation_id.clone(), payload)) {
+            Ok(()) => {
+                self.shared.publish_operation(&operation_id);
+                Some(Ok(operation_id))
+            }
+            Err(error) => {
+                let code = match error {
+                    mpsc::TrySendError::Full(_) => "queue_full",
+                    mpsc::TrySendError::Disconnected(_) => "worker_stopped",
+                };
+                self.reject(&operation_id, code, "Reply queue is not available");
+                Some(Err(EnqueueError { code, operation_id }))
+            }
+        }
     }
 
     pub fn enqueue(&self, action_name: &str, action: WorkerAction) -> Result<String, EnqueueError> {
@@ -269,6 +373,14 @@ impl WorkerHandle {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        if let Some(thread) = self.dispatcher_thread.take() {
+            let _ = thread.join();
+        }
+        self.reply_sender.take();
+        if let Some(thread) = self.reply_thread.take() {
+            let _ = thread.join();
+        }
+        *self.shared.live_pipe.write() = None;
         self.done.take();
     }
 
@@ -284,12 +396,51 @@ impl WorkerHandle {
         (
             Self {
                 sender,
+                reply_sender: None,
                 shared: Arc::new(SharedState::new()),
                 thread: None,
                 done: None,
+                dispatcher_thread: None,
+                reply_thread: None,
             },
             receiver,
         )
+    }
+}
+
+fn dispatch_host_events(shared: &SharedState) {
+    while !shared.shutdown_requested.load(Ordering::Acquire) {
+        if !shared.push_events_enabled.load(Ordering::Acquire)
+            || !shared.external_events_ready.load(Ordering::Acquire)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let connection = shared.push_connection.read().clone();
+        let Some(connection) = *connection else {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        };
+        if let Some(event) = shared.events.pop_push() {
+            if !shared.push_events_enabled.load(Ordering::Acquire) {
+                continue;
+            }
+            if let Ok(event) = serde_json::from_str::<Value>(&event) {
+                let name = event
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let payload = event
+                    .get("payload")
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                if !connection.external_event("EasyBusyChat", name, &payload) {
+                    shared.events.record_dropped();
+                }
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -308,20 +459,20 @@ fn url_encode(input: &str) -> String {
 
 struct WorkerRuntime {
     config: Option<RuntimeConfig>,
-    child_pid: Option<u32>,
-    child_handle: Option<SafeHandle>,
-    pipe_client: Option<PipeClient>,
-    muted: bool,
+    ui_process: Option<UiProcess>,
+    pipe_client: Option<Arc<PipeClient>>,
+    /// Whether the running UI's window was shown by Open/OpenChat. A reopen after a repeated
+    /// Init restores this visibility instead of always showing the window.
+    window_shown: bool,
 }
 
 impl WorkerRuntime {
     fn new() -> Self {
         Self {
             config: None,
-            child_pid: None,
-            child_handle: None,
+            ui_process: None,
             pipe_client: None,
-            muted: false,
+            window_shown: false,
         }
     }
 
@@ -331,16 +482,27 @@ impl WorkerRuntime {
         action: WorkerAction,
         shared: &Arc<SharedState>,
     ) -> OperationResult {
+        if !matches!(action, WorkerAction::Configure(_)) {
+            self.absorb_refreshed_tokens(shared);
+        }
         match action {
-            WorkerAction::Configure(config) => {
+            WorkerAction::Configure(mut config) => {
+                *shared.push_connection.write() = config.connection.clone();
                 if let Some(connection) = config.connection.as_ref() {
                     let _ = connection.set_event_buffer_depth(1000);
                 }
+                // Unpredictable for other sessions on the same host (RDS).
+                config.pipe_name =
+                    format!("{}-{}", config.pipe_name, crate::ipc::random_pipe_suffix());
                 let reopen = self.pipe_client.is_some();
+                let show = self.window_shown;
                 self.shutdown(shared);
+                // A new Init is a new authentication context. The old UI is stopped and its
+                // reader joined, so no late token_refreshed of it can be captured after this.
+                shared.events.discard_captured_tokens();
                 self.config = Some(config);
                 if reopen {
-                    self.open_ui(operation_id, shared)
+                    self.start_ui(operation_id, shared, show)
                 } else {
                     OperationResult::completed("configured", "Configuration applied")
                 }
@@ -356,7 +518,7 @@ impl WorkerRuntime {
                 if self
                     .pipe_client
                     .as_ref()
-                    .is_some_and(PipeClient::is_connected)
+                    .is_some_and(|client| client.is_connected())
                 {
                     self.send(
                         operation_id,
@@ -369,6 +531,36 @@ impl WorkerRuntime {
                         "chat_menu_actions_configured",
                         "Chat menu actions will be sent with initial configuration",
                     )
+                }
+            }
+            WorkerAction::ApplyWebPluginSettings => {
+                if !self
+                    .pipe_client
+                    .as_ref()
+                    .is_some_and(|client| client.is_connected())
+                {
+                    return OperationResult::completed_with_result(
+                        "web_plugin_settings_stored",
+                        "Settings are stored and will be applied when the chat window opens",
+                        Some(stored_settings_result(&shared.web_plugin_settings.read())),
+                    );
+                }
+                // Always the latest merged state: a later call may already have changed it.
+                let settings = shared.web_plugin_settings.read().to_value();
+                let sent = self.send(
+                    operation_id,
+                    shared,
+                    "setWebPluginSettings",
+                    Some(serde_json::json!({ "settings": settings })),
+                );
+                if sent.is_completed() {
+                    OperationResult::completed_with_result(
+                        "web_plugin_settings_applied",
+                        "Settings applied in the chat window",
+                        sent.result,
+                    )
+                } else {
+                    sent
                 }
             }
             WorkerAction::Open => self.open_ui(operation_id, shared),
@@ -413,14 +605,45 @@ impl WorkerRuntime {
                 &contact_name,
                 chat_type,
             ),
-            WorkerAction::Send { action, payload } => {
-                if action == "mute" {
-                    self.muted = payload
-                        .as_ref()
-                        .and_then(|value| value.get("mute"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+            WorkerAction::SetAccessToken(access_token) => {
+                self.set_access_token(operation_id, shared, access_token)
+            }
+            WorkerAction::Webhook(request) => {
+                let ready = self.start_ui(operation_id, shared, false);
+                if !ready.is_completed() {
+                    return ready;
                 }
+                self.execute_api_command(operation_id, shared, "webhook", request.payload())
+            }
+            WorkerAction::GetUnreadCounts => {
+                let ready = self.start_ui(operation_id, shared, false);
+                if !ready.is_completed() {
+                    return ready;
+                }
+                self.execute_api_command(
+                    operation_id,
+                    shared,
+                    "getUnreadCounts",
+                    serde_json::json!({}),
+                )
+            }
+            WorkerAction::SetDraft(request) => {
+                let ready = self.start_ui(operation_id, shared, false);
+                if !ready.is_completed() {
+                    return ready;
+                }
+                self.execute_api_command(operation_id, shared, "setDraft", request.payload())
+            }
+            WorkerAction::ChatOperation(request) => {
+                let ready = self.start_ui(operation_id, shared, false);
+                if !ready.is_completed() {
+                    return ready;
+                }
+                self.execute_api_command(operation_id, shared, "chatOperation", request.payload())
+            }
+            WorkerAction::SyncRefreshToken => self.sync_refresh_token(operation_id, shared),
+            WorkerAction::RefreshAccessToken => self.refresh_access_token(operation_id, shared),
+            WorkerAction::Send { action, payload } => {
                 self.send(operation_id, shared, action, payload)
             }
             WorkerAction::Close => {
@@ -441,7 +664,7 @@ impl WorkerRuntime {
                     if let Some(config) = self.config.as_ref().filter(|_| {
                         self.pipe_client
                             .as_ref()
-                            .is_some_and(PipeClient::is_connected)
+                            .is_some_and(|client| client.is_connected())
                     }) {
                         let ui_path = crate::process::ui_log_path(&path, &config.pipe_name);
                         self.send(
@@ -460,7 +683,7 @@ impl WorkerRuntime {
                 let result = if self
                     .pipe_client
                     .as_ref()
-                    .is_some_and(PipeClient::is_connected)
+                    .is_some_and(|client| client.is_connected())
                 {
                     self.send(
                         operation_id,
@@ -479,13 +702,149 @@ impl WorkerRuntime {
         }
     }
 
+    /// The stored token is what a later UI start uses (setConfig and the WebView2 profile key);
+    /// a connected UI gets it immediately. The token is never logged or put into a result.
+    fn set_access_token(
+        &mut self,
+        operation_id: &str,
+        shared: &Arc<SharedState>,
+        access_token: String,
+    ) -> OperationResult {
+        let Some(config) = self.config.as_mut() else {
+            return OperationResult::failed("not_initialized", "Call Init before SetAccessToken");
+        };
+        config.access_token.clone_from(&access_token);
+        if !self
+            .pipe_client
+            .as_ref()
+            .is_some_and(|client| client.is_connected())
+        {
+            return OperationResult::completed(
+                "access_token_stored",
+                "Access token stored; it will be used when the chat window opens",
+            );
+        }
+        let sent = self.send(
+            operation_id,
+            shared,
+            "setAccessToken",
+            Some(access_token_payload(&access_token)),
+        );
+        if sent.is_completed() {
+            OperationResult::completed_with_result(
+                "access_token_applied",
+                "Access token applied in the chat window",
+                sent.result,
+            )
+        } else {
+            sent
+        }
+    }
+
+    /// Applies tokens of a `token_refreshed` event (manual or automatic refresh in the UI) to
+    /// the stored configuration and credentials, exactly like SetAccessToken stores a token:
+    /// the connected UI already uses them; a later UI start sends them with setConfig.
+    fn absorb_refreshed_tokens(&mut self, shared: &SharedState) {
+        let Some(tokens) = shared.events.take_captured_tokens() else {
+            return;
+        };
+        if let Some(config) = self.config.as_mut() {
+            config.access_token = tokens.access_token;
+        }
+        if let Some(refresh_token) = tokens.refresh_token {
+            if let Some(credentials) = shared.refresh_credentials.write().as_mut() {
+                credentials.refresh_token = refresh_token;
+            }
+        }
+    }
+
+    fn sync_refresh_token(
+        &mut self,
+        operation_id: &str,
+        shared: &Arc<SharedState>,
+    ) -> OperationResult {
+        let credentials = shared.refresh_credentials.read().clone();
+        let (code, message) = if credentials.is_some() {
+            ("refresh_token_set", "Refresh token stored in memory")
+        } else {
+            ("refresh_token_cleared", "Refresh token cleared")
+        };
+        if self
+            .pipe_client
+            .as_ref()
+            .is_some_and(|client| client.is_connected())
+        {
+            let sent = self.send(
+                operation_id,
+                shared,
+                "setRefreshToken",
+                Some(credentials_payload(credentials.as_ref())),
+            );
+            if !sent.is_completed() {
+                return sent;
+            }
+        }
+        OperationResult::completed(code, message)
+    }
+
+    /// Manual refresh. The UI applies the new token like SetAccessToken (no remount, the open
+    /// chat stays), emits `token_refreshed` and answers without any token in the result.
+    fn refresh_access_token(
+        &mut self,
+        operation_id: &str,
+        shared: &Arc<SharedState>,
+    ) -> OperationResult {
+        if self.config.is_none() {
+            return OperationResult::failed(
+                "not_initialized",
+                "Call Init before RefreshAccessToken",
+            );
+        }
+        let Some(credentials) = shared.refresh_credentials.read().clone() else {
+            shared
+                .events
+                .push(refresh_auth_error_event("refresh_token_not_set"));
+            return OperationResult::failed(
+                "refresh_token_not_set",
+                "Call SetRefreshToken before RefreshAccessToken",
+            );
+        };
+        let ready = self.start_ui(operation_id, shared, false);
+        if !ready.is_completed() {
+            return ready;
+        }
+        let mut result = self.execute_api_command(
+            operation_id,
+            shared,
+            "refreshAccessToken",
+            credentials.payload(),
+        );
+        self.absorb_refreshed_tokens(shared);
+        result.result = result.result.map(strip_token_fields);
+        result
+    }
+
     fn open_ui(&mut self, operation_id: &str, shared: &Arc<SharedState>) -> OperationResult {
+        self.start_ui(operation_id, shared, true)
+    }
+
+    /// Starts/connects the UI process. `show` brings the window forward; API-only identity
+    /// operations keep it hidden and do not depend on the chat plugin being loaded.
+    fn start_ui(
+        &mut self,
+        operation_id: &str,
+        shared: &Arc<SharedState>,
+        show: bool,
+    ) -> OperationResult {
         let Some(config) = self.config.clone() else {
             return OperationResult::failed("not_initialized", "Call Init before Open");
         };
 
         if self.ensure_connected(shared) {
-            return self.send(operation_id, shared, "open", None);
+            if !show {
+                return OperationResult::completed("ui_connected", "UI is connected");
+            }
+            return self.show_window(operation_id, shared);
         }
 
         self.shutdown(shared);
@@ -509,7 +868,7 @@ impl WorkerRuntime {
             &config.company_id,
             &config.access_token,
         );
-        let (pid, handle) = match crate::process::launch_ui(
+        let process = match crate::process::launch_ui(
             &exe_path,
             &config.pipe_name,
             &profile,
@@ -520,8 +879,8 @@ impl WorkerRuntime {
                 return OperationResult::failed("ui_launch_failed", error.to_string());
             }
         };
-        self.child_pid = Some(pid);
-        self.child_handle = Some(handle);
+        let (pid, handle) = (process.pid(), process.handle());
+        self.ui_process = Some(process);
         shared.readiness.write().process_started = true;
 
         let started = Instant::now();
@@ -532,8 +891,8 @@ impl WorkerRuntime {
                 self.shutdown(shared);
                 return OperationResult::cancelled();
             }
-            if !crate::process::is_process_alive(handle.0) {
-                let exit_code = crate::process::get_process_exit_code(handle.0).unwrap_or(0);
+            if !crate::process::is_process_alive(handle) {
+                let exit_code = crate::process::get_process_exit_code(handle).unwrap_or(0);
                 self.shutdown(shared);
                 return OperationResult::failed(
                     "ui_exited",
@@ -543,6 +902,7 @@ impl WorkerRuntime {
 
             match PipeClient::connect(
                 &config.pipe_name,
+                pid,
                 config.connection.clone(),
                 shared.events.clone(),
                 shared.push_events_enabled.clone(),
@@ -551,9 +911,12 @@ impl WorkerRuntime {
                 shared.browser_ready.clone(),
                 shared.chat_selection.clone(),
                 shared.connected.clone(),
+                shared.pipe_connection.clone(),
                 250,
             ) {
                 Ok(client) => {
+                    let client = Arc::new(client);
+                    *shared.live_pipe.write() = Some(client.clone());
                     self.pipe_client = Some(client);
                     shared.connected.store(true, Ordering::Release);
                     shared.readiness.write().pipe_connected = true;
@@ -561,7 +924,10 @@ impl WorkerRuntime {
                         self.shutdown(shared);
                         return OperationResult::failed("config_send_failed", error);
                     }
-                    return self.send(operation_id, shared, "open", None);
+                    if !show {
+                        return OperationResult::completed("ui_connected", "UI is connected");
+                    }
+                    return self.show_window(operation_id, shared);
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
@@ -569,6 +935,14 @@ impl WorkerRuntime {
 
         self.shutdown(shared);
         OperationResult::timed_out("pipe_connect_timeout", "UI pipe connection timed out")
+    }
+
+    fn show_window(&mut self, operation_id: &str, shared: &Arc<SharedState>) -> OperationResult {
+        let shown = self.send(operation_id, shared, "open", None);
+        if shown.is_completed() {
+            self.window_shown = true;
+        }
+        shown
     }
 
     fn open_chat(
@@ -601,7 +975,7 @@ impl WorkerRuntime {
             if !self
                 .pipe_client
                 .as_ref()
-                .is_some_and(PipeClient::is_connected)
+                .is_some_and(|client| client.is_connected())
             {
                 return OperationResult::failed("ui_disconnected", "UI pipe disconnected");
             }
@@ -621,6 +995,7 @@ impl WorkerRuntime {
 
         let generation = shared.generation.load(Ordering::Acquire);
         let started = Instant::now();
+        let mut navigation_retried = false;
         loop {
             if shared.shutdown_requested.load(Ordering::Acquire)
                 || shared.operations.is_cancelled(operation_id)
@@ -640,6 +1015,21 @@ impl WorkerRuntime {
                     format!("Chat opened: {provider}/{account_id}/{chat_id}"),
                 );
             }
+            // The plugin can drop its own chat fetch when its state changes mid-request and
+            // then never retries; one more navigation remounts it with the same selection.
+            if !navigation_retried && started.elapsed() >= NAVIGATION_RETRY_AFTER {
+                navigation_retried = true;
+                let retried = self.send(
+                    operation_id,
+                    shared,
+                    "navigate",
+                    Some(serde_json::json!({ "hash": hash })),
+                );
+                if !retried.is_completed() {
+                    return retried;
+                }
+                continue;
+            }
             if started.elapsed() >= READY_TIMEOUT {
                 return OperationResult::timed_out(
                     "chat_open_timeout",
@@ -649,7 +1039,7 @@ impl WorkerRuntime {
             if !self
                 .pipe_client
                 .as_ref()
-                .is_some_and(PipeClient::is_connected)
+                .is_some_and(|client| client.is_connected())
             {
                 return OperationResult::failed("ui_disconnected", "UI pipe disconnected");
             }
@@ -666,12 +1056,12 @@ impl WorkerRuntime {
         identity: &NormalizedIdentity,
         contact_name: &str,
     ) -> OperationResult {
-        let ready = self.ensure_react_ready(operation_id, shared);
+        let ready = self.start_ui(operation_id, shared, false);
         if !ready.is_completed() {
             return ready;
         }
 
-        self.execute_identity_command(
+        self.execute_api_command(
             operation_id,
             shared,
             "ensureContact",
@@ -696,12 +1086,12 @@ impl WorkerRuntime {
         contact_name: &str,
         chat_type: i32,
     ) -> OperationResult {
-        let ready = self.ensure_react_ready(operation_id, shared);
+        let ready = self.start_ui(operation_id, shared, false);
         if !ready.is_completed() {
             return ready;
         }
 
-        let resolved = self.execute_identity_command(
+        let resolved = self.execute_api_command(
             operation_id,
             shared,
             "openChatByIdentity",
@@ -757,42 +1147,9 @@ impl WorkerRuntime {
         }
     }
 
-    fn ensure_react_ready(
-        &mut self,
-        operation_id: &str,
-        shared: &Arc<SharedState>,
-    ) -> OperationResult {
-        let opened = self.open_ui(operation_id, shared);
-        if !opened.is_completed() {
-            return opened;
-        }
-
-        let started = Instant::now();
-        while !shared.browser_ready.load(Ordering::Acquire) {
-            if shared.shutdown_requested.load(Ordering::Acquire)
-                || shared.operations.is_cancelled(operation_id)
-            {
-                return OperationResult::cancelled();
-            }
-            if started.elapsed() >= READY_TIMEOUT {
-                return OperationResult::timed_out(
-                    "react_ready_timeout",
-                    "React chat readiness timed out",
-                );
-            }
-            if !self
-                .pipe_client
-                .as_ref()
-                .is_some_and(PipeClient::is_connected)
-            {
-                return OperationResult::failed("ui_disconnected", "UI pipe disconnected");
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        OperationResult::completed("react_ready", "React is ready")
-    }
-
-    fn execute_identity_command(
+    /// Sends an Easy Busy API command (ensureContact, openChatByIdentity, webhook) to the UI and
+    /// waits for its commandResult with the shared API timeout/cancel semantics.
+    fn execute_api_command(
         &mut self,
         operation_id: &str,
         shared: &Arc<SharedState>,
@@ -836,7 +1193,7 @@ impl WorkerRuntime {
             if !self
                 .pipe_client
                 .as_ref()
-                .is_some_and(PipeClient::is_connected)
+                .is_some_and(|client| client.is_connected())
             {
                 return OperationResult::failed("ui_disconnected", "UI pipe disconnected");
             }
@@ -848,7 +1205,7 @@ impl WorkerRuntime {
         let connected = self
             .pipe_client
             .as_ref()
-            .is_some_and(PipeClient::is_connected);
+            .is_some_and(|client| client.is_connected());
         shared.connected.store(connected, Ordering::Release);
         shared.readiness.write().pipe_connected = connected;
         connected
@@ -862,21 +1219,18 @@ impl WorkerRuntime {
         let Some(client) = self.pipe_client.as_ref() else {
             return Err("UI pipe is not connected".to_string());
         };
+        // Web plugin settings travel with the configuration, so the page applies them
+        // before its first renderChatsApp call. The payload is built first: the settings
+        // locks guard 1C calls and must not be held during the pipe write.
+        let payload = initial_config_payload(
+            config,
+            shared.generation.load(Ordering::Acquire),
+            &shared.web_plugin_settings.read(),
+            shared.refresh_credentials.read().as_ref(),
+        );
         client
-            .send_command(
-                "setConfig",
-                Some(initial_config_payload(
-                    config,
-                    shared.generation.load(Ordering::Acquire),
-                )),
-            )
-            .map_err(|error| error.to_string())?;
-        if self.muted {
-            client
-                .send_command("mute", Some(serde_json::json!({ "mute": true })))
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+            .send_command("setConfig", Some(payload))
+            .map_err(|error| error.to_string())
     }
 
     fn send(
@@ -889,49 +1243,29 @@ impl WorkerRuntime {
         let Some(client) = self.pipe_client.as_ref() else {
             return OperationResult::failed("ui_not_connected", "UI pipe is not connected");
         };
-        if let Err(error) = client.send_correlated_command(action, operation_id, payload) {
-            return OperationResult::failed("pipe_write_failed", error.to_string());
-        }
-        let started = Instant::now();
-        loop {
-            if let Some(response) = shared.events.take_command_result(operation_id) {
-                return operation_result_from_command_response(response);
-            }
-            if shared.shutdown_requested.load(Ordering::Acquire)
-                || shared.operations.is_cancelled(operation_id)
-            {
-                return OperationResult::cancelled_with_result(Some(
-                    serde_json::json!({"outcomeUnknown":true}),
-                ));
-            }
-            if !client.is_connected() {
-                return OperationResult::failed(
-                    "ui_disconnected",
-                    "UI pipe disconnected before acknowledgement",
-                );
-            }
-            if started.elapsed() >= READY_TIMEOUT {
-                return OperationResult::timed_out(
-                    "command_ack_timeout",
-                    "UI did not acknowledge the command",
-                );
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        send_and_wait(client, operation_id, shared, action, payload)
     }
 
     fn shutdown(&mut self, shared: &Arc<SharedState>) {
-        if let Some(client) = self.pipe_client.as_ref() {
-            let _ = client.send_command("quit", None);
+        let quit_sent = self
+            .pipe_client
+            .as_ref()
+            .is_some_and(|client| client.send_command("quit", None).is_ok());
+        *shared.live_pipe.write() = None;
+        // The reply lane may still hold the client; disconnect stops its reader regardless.
+        if let Some(client) = self.pipe_client.take() {
+            client.disconnect();
         }
-        self.pipe_client = None;
-        if let Some(handle) = self.child_handle.take() {
-            crate::process::terminate_ui(handle.0);
-            unsafe {
-                windows_sys::Win32::Foundation::CloseHandle(handle.0);
-            }
+        if let Some(process) = self.ui_process.take() {
+            // Done / DLL unload runs this on the 1C thread's join: keep that path short.
+            let destroying = shared.shutdown_requested.load(Ordering::Acquire);
+            process.stop(match (quit_sent, destroying) {
+                (false, _) => crate::process::NO_QUIT_GRACE_MS,
+                (true, true) => crate::process::DONE_QUIT_GRACE_MS,
+                (true, false) => crate::process::QUIT_GRACE_MS,
+            });
         }
-        self.child_pid = None;
+        self.window_shown = false;
         shared.connected.store(false, Ordering::Release);
         shared.browser_ready.store(false, Ordering::Release);
         shared.webview_ready.store(false, Ordering::Release);
@@ -940,13 +1274,118 @@ impl WorkerRuntime {
     }
 }
 
-fn initial_config_payload(config: &RuntimeConfig, generation: u64) -> Value {
+fn send_and_wait(
+    client: &PipeClient,
+    operation_id: &str,
+    shared: &SharedState,
+    action: &'static str,
+    payload: Option<Value>,
+) -> OperationResult {
+    if let Err(error) = client.send_correlated_command(action, operation_id, payload) {
+        return OperationResult::failed("pipe_write_failed", error.to_string());
+    }
+    let started = Instant::now();
+    loop {
+        if let Some(response) = shared.events.take_command_result(operation_id) {
+            return operation_result_from_command_response(response);
+        }
+        if shared.shutdown_requested.load(Ordering::Acquire)
+            || shared.operations.is_cancelled(operation_id)
+        {
+            return OperationResult::cancelled_with_result(Some(
+                serde_json::json!({"outcomeUnknown":true}),
+            ));
+        }
+        if !client.is_connected() {
+            return OperationResult::failed(
+                "ui_disconnected",
+                "UI pipe disconnected before acknowledgement",
+            );
+        }
+        if started.elapsed() >= READY_TIMEOUT {
+            return OperationResult::timed_out(
+                "command_ack_timeout",
+                "UI did not acknowledge the command",
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Delivers PostMessage replies (e.g. action_result for chat menu actions) while the command
+/// worker may be busy for minutes opening a chat. The UI waits only 30 s for such replies.
+fn reply_loop(receiver: mpsc::Receiver<(String, Value)>, shared: &Arc<SharedState>) {
+    loop {
+        if shared.shutdown_requested.load(Ordering::Acquire) {
+            break;
+        }
+        let (operation_id, payload) = match receiver.recv_timeout(Duration::from_millis(50)) {
+            Ok(command) => command,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if shared.operations.is_cancelled(&operation_id) {
+            shared.publish_operation(&operation_id);
+            continue;
+        }
+        if !shared.operations.mark_running(&operation_id) {
+            continue;
+        }
+        shared.publish_operation(&operation_id);
+        let client = shared.live_pipe.read().clone();
+        let result = match client {
+            Some(client) if client.is_connected() => {
+                send_and_wait(&client, &operation_id, shared, "postMessage", Some(payload))
+            }
+            _ => OperationResult::failed("ui_not_connected", "UI pipe is not connected"),
+        };
+        finish_operation(shared, &operation_id, result);
+    }
+}
+
+fn initial_config_payload(
+    config: &RuntimeConfig,
+    generation: u64,
+    web_plugin_settings: &WebPluginSettings,
+    refresh: Option<&RefreshCredentials>,
+) -> Value {
     serde_json::json!({
         "apiBaseUrl": config.api_base_url,
         "companyId": config.company_id,
         "accessToken": config.access_token,
         "generation": generation,
         "chatMenuActions": config.chat_menu_actions,
+        "webPluginSettings": web_plugin_settings.to_value(),
+        // Kept by the UI process outside the page-visible configuration.
+        "refresh": credentials_payload(refresh),
+    })
+}
+
+/// Defense in depth: an operation result never carries a token.
+fn strip_token_fields(result: Value) -> Value {
+    match result {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(key, _)| !key.to_ascii_lowercase().contains("token"))
+                .map(|(key, value)| (key, strip_token_fields(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_token_fields).collect()),
+        other => other,
+    }
+}
+
+fn access_token_payload(access_token: &str) -> Value {
+    serde_json::json!({ "accessToken": access_token })
+}
+
+/// Result of SetWebPluginSettings while no chat window is connected (contract 0.7.0 §7).
+fn stored_settings_result(settings: &WebPluginSettings) -> Value {
+    serde_json::json!({
+        "lang": settings.lang,
+        "effectiveLang": effective_plugin_lang(&settings.lang),
+        "rendered": false,
+        "appliedOnFirstRender": true,
     })
 }
 
@@ -1112,44 +1551,46 @@ fn worker_loop(
         shared.publish_operation(&command.operation_id);
 
         let result = runtime.execute(&command.operation_id, command.action, shared);
-        let changed = match result.state {
-            ResultState::Completed => shared.operations.complete_with_result(
-                &command.operation_id,
+        finish_operation(shared, &command.operation_id, result);
+    }
+}
+
+fn finish_operation(shared: &SharedState, operation_id: &str, result: OperationResult) {
+    let changed = match result.state {
+        ResultState::Completed => shared.operations.complete_with_result(
+            operation_id,
+            &result.code,
+            &result.message,
+            result.result.clone(),
+        ),
+        ResultState::Failed => {
+            shared.set_error(&result.message);
+            shared.operations.fail_with_result(
+                operation_id,
                 &result.code,
                 &result.message,
                 result.result.clone(),
-            ),
-            ResultState::Failed => {
-                shared.set_error(&result.message);
-                shared.operations.fail_with_result(
-                    &command.operation_id,
-                    &result.code,
-                    &result.message,
-                    result.result.clone(),
-                )
-            }
-            ResultState::Cancelled => {
-                shared.operations.cancel(&command.operation_id);
-                shared
-                    .operations
-                    .set_cancelled_result(&command.operation_id, result.result.clone())
-            }
-            ResultState::TimedOut => {
-                shared.set_error(&result.message);
-                shared.operations.time_out_with_result(
-                    &command.operation_id,
-                    &result.code,
-                    &result.message,
-                    result.result.clone(),
-                )
-            }
-        };
-        if changed {
-            if matches!(result.state, ResultState::Completed) {
-                shared.clear_error();
-            }
-            shared.publish_operation(&command.operation_id);
+            )
         }
+        // Not `cancel`: that refuses `configure`, which would then stay `running` forever.
+        ResultState::Cancelled => shared
+            .operations
+            .finish_cancelled(operation_id, result.result.clone()),
+        ResultState::TimedOut => {
+            shared.set_error(&result.message);
+            shared.operations.time_out_with_result(
+                operation_id,
+                &result.code,
+                &result.message,
+                result.result.clone(),
+            )
+        }
+    };
+    if changed {
+        if matches!(result.state, ResultState::Completed) {
+            shared.clear_error();
+        }
+        shared.publish_operation(operation_id);
     }
 }
 
@@ -1177,6 +1618,21 @@ mod tests {
         assert!(!shared.push_events_enabled.load(Ordering::Relaxed));
         shared.set_push_events_enabled(true);
         assert!(shared.push_events_enabled.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn cancelled_result_finishes_a_running_configure() {
+        // A repeated Init interrupted by shutdown returns Cancelled from start_ui/open.
+        let shared = SharedState::new();
+        let id = shared.operations.create("configure", 1);
+        assert!(shared.operations.mark_running(&id));
+
+        finish_operation(&shared, &id, OperationResult::cancelled());
+
+        let status: serde_json::Value =
+            serde_json::from_str(&shared.operations.status_json(&id)).unwrap();
+        assert_eq!(status["state"], "cancelled");
+        assert!(shared.events.has_events());
     }
 
     #[test]
@@ -1228,10 +1684,326 @@ mod tests {
             chat_menu_actions: Some(actions.clone()),
         };
 
-        let payload = initial_config_payload(&config, 3);
+        let settings = WebPluginSettings {
+            lang: "en-US".to_string(),
+            muted: true,
+            ..Default::default()
+        };
+        let payload = initial_config_payload(&config, 3, &settings, None);
 
         assert_eq!(payload["generation"], 3);
         assert_eq!(payload["chatMenuActions"], actions);
+        assert_eq!(payload["webPluginSettings"]["lang"], "en-US");
+        assert_eq!(payload["webPluginSettings"]["muted"], true);
+        assert_eq!(
+            payload["webPluginSettings"]["theme"]["colors"],
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn settings_without_ui_are_stored_and_reported_as_not_yet_applied() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        let result = runtime.execute("op-settings", WorkerAction::ApplyWebPluginSettings, &shared);
+        assert!(result.is_completed());
+        assert_eq!(result.code, "web_plugin_settings_stored");
+        assert_eq!(
+            result.result.unwrap(),
+            serde_json::json!({
+                "lang": "uk-UA",
+                "effectiveLang": "uk-UA",
+                "rendered": false,
+                "appliedOnFirstRender": true,
+            })
+        );
+
+        shared.web_plugin_settings.write().lang = "kk-KZ".to_string();
+        let result = runtime.execute("op-settings", WorkerAction::ApplyWebPluginSettings, &shared);
+        let result = result.result.unwrap();
+        assert_eq!(result["lang"], "kk-KZ");
+        assert_eq!(result["effectiveLang"], "ru-RU");
+    }
+
+    fn test_config(access_token: &str) -> RuntimeConfig {
+        RuntimeConfig {
+            api_base_url: "https://api.easy-busy.cloud".to_string(),
+            company_id: "company-1".to_string(),
+            access_token: access_token.to_string(),
+            pipe_name: r"\\.\pipe\EasyBusyChat-test".to_string(),
+            connection: Arc::new(None),
+            chat_menu_actions: None,
+        }
+    }
+
+    #[test]
+    fn set_access_token_requires_configuration() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        let result = runtime.execute(
+            "op-token",
+            WorkerAction::SetAccessToken("rotated".to_string()),
+            &shared,
+        );
+        assert!(matches!(result.state, ResultState::Failed));
+        assert_eq!(result.code, "not_initialized");
+        assert!(!result.message.contains("rotated"));
+    }
+
+    #[test]
+    fn set_access_token_without_ui_is_stored_for_the_next_start() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        assert!(runtime
+            .execute(
+                "op-configure",
+                WorkerAction::Configure(test_config("initial")),
+                &shared
+            )
+            .is_completed());
+        let result = runtime.execute(
+            "op-token",
+            WorkerAction::SetAccessToken("rotated-token".to_string()),
+            &shared,
+        );
+        assert!(result.is_completed());
+        assert_eq!(result.code, "access_token_stored");
+        assert!(result.result.is_none());
+        assert!(!result.message.contains("rotated-token"));
+        let config = runtime.config.as_ref().unwrap();
+        assert_eq!(config.access_token, "rotated-token");
+        // A later UI start sends the rotated token with setConfig.
+        let payload = initial_config_payload(config, 1, &WebPluginSettings::default(), None);
+        assert_eq!(payload["accessToken"], "rotated-token");
+    }
+
+    #[test]
+    fn set_access_token_ipc_payload_matches_contract() {
+        assert_eq!(
+            access_token_payload("token-1"),
+            serde_json::json!({"accessToken":"token-1"})
+        );
+    }
+
+    #[test]
+    fn webhook_without_configuration_fails_before_starting_ui() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        let request = WebhookRequest::set("", "https://hooks.example.com/x", "secret").unwrap();
+        let result = runtime.execute("op-webhook", WorkerAction::Webhook(request), &shared);
+        assert!(matches!(result.state, ResultState::Failed));
+        assert_eq!(result.code, "not_initialized");
+        assert!(!shared.readiness.read().process_started);
+    }
+
+    #[test]
+    fn unread_counts_and_draft_without_configuration_fail_before_starting_ui() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        let result = runtime.execute("op-unread", WorkerAction::GetUnreadCounts, &shared);
+        assert!(matches!(result.state, ResultState::Failed));
+        assert_eq!(result.code, "not_initialized");
+        let request = DraftRequest::new("Telegram", "acc", "1", "secret draft").unwrap();
+        let result = runtime.execute("op-draft", WorkerAction::SetDraft(request), &shared);
+        assert!(matches!(result.state, ResultState::Failed));
+        assert_eq!(result.code, "not_initialized");
+        assert!(!result.message.contains("secret"));
+        assert!(!shared.readiness.read().process_started);
+    }
+
+    #[test]
+    fn unread_and_draft_command_results_pass_through() {
+        let loaded = operation_result_from_command_response(serde_json::json!({
+            "operationId": "op-1", "success": true, "code": "unread_counts_loaded",
+            "result": {"totalUnreadChatCount": 3, "providers": [], "accounts": []}
+        }));
+        assert!(loaded.is_completed());
+        assert_eq!(loaded.code, "unread_counts_loaded");
+        assert_eq!(loaded.result.unwrap()["totalUnreadChatCount"], 3);
+        let cleared = operation_result_from_command_response(serde_json::json!({
+            "operationId": "op-2", "success": true, "code": "draft_cleared",
+            "result": {"provider":"Telegram","accountId":"a","chatId":"1","cleared":true,"pageNotified":false}
+        }));
+        assert_eq!(cleared.code, "draft_cleared");
+        assert_eq!(cleared.result.unwrap()["cleared"], true);
+    }
+
+    #[test]
+    fn webhook_command_result_code_and_result_pass_through() {
+        let loaded = operation_result_from_command_response(serde_json::json!({
+            "operationId": "op-1",
+            "success": true,
+            "code": "webhook_loaded",
+            "result": {"configured": true, "scope": "company", "accountId": null, "webhook": {"url": "https://x"}}
+        }));
+        assert!(loaded.is_completed());
+        assert_eq!(loaded.code, "webhook_loaded");
+        assert_eq!(loaded.result.unwrap()["scope"], "company");
+
+        let unauthorized = operation_result_from_command_response(serde_json::json!({
+            "operationId": "op-2",
+            "success": false,
+            "code": "api_unauthorized",
+            "message": "Unauthorized"
+        }));
+        assert!(matches!(unauthorized.state, ResultState::Failed));
+        assert_eq!(unauthorized.code, "api_unauthorized");
+    }
+
+    #[test]
+    fn chat_operation_and_refresh_without_configuration_fail_before_starting_ui() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        let request = ChatOpRequest::get_tags("").unwrap();
+        let result = runtime.execute("op-tags", WorkerAction::ChatOperation(request), &shared);
+        assert_eq!(result.code, "not_initialized");
+        let result = runtime.execute("op-refresh", WorkerAction::RefreshAccessToken, &shared);
+        assert_eq!(result.code, "not_initialized");
+        assert!(!shared.readiness.read().process_started);
+    }
+
+    #[test]
+    fn refresh_without_refresh_token_fails_with_auth_error_event() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        runtime.execute("op-c", WorkerAction::Configure(test_config("old")), &shared);
+        while shared.events.pop().is_some() {}
+        let result = runtime.execute("op-refresh", WorkerAction::RefreshAccessToken, &shared);
+        assert!(matches!(result.state, ResultState::Failed));
+        assert_eq!(result.code, "refresh_token_not_set");
+        let event: Value = serde_json::from_str(&shared.events.pop().unwrap()).unwrap();
+        assert_eq!(event["event"], "auth_error");
+        assert_eq!(event["payload"]["code"], "refresh_token_not_set");
+        assert!(!shared.readiness.read().process_started);
+    }
+
+    #[test]
+    fn sync_refresh_token_without_ui_reports_set_or_cleared_without_the_token() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        *shared.refresh_credentials.write() =
+            RefreshCredentials::parse("client", "refresh-secret").unwrap();
+        let result = runtime.execute("op-s", WorkerAction::SyncRefreshToken, &shared);
+        assert_eq!(result.code, "refresh_token_set");
+        assert!(result.result.is_none());
+        assert!(!result.message.contains("refresh-secret"));
+        *shared.refresh_credentials.write() = None;
+        let result = runtime.execute("op-s", WorkerAction::SyncRefreshToken, &shared);
+        assert_eq!(result.code, "refresh_token_cleared");
+    }
+
+    #[test]
+    fn refreshed_tokens_from_the_ui_replace_the_stored_ones_like_set_access_token() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        runtime.execute(
+            "op-c",
+            WorkerAction::Configure(test_config("old-access")),
+            &shared,
+        );
+        *shared.refresh_credentials.write() =
+            RefreshCredentials::parse("client", "old-refresh").unwrap();
+        shared.events.push(
+            r#"{"event":"token_refreshed","payload":{"accessToken":"new-access","refreshToken":"new-refresh","source":"auto"}}"#
+                .to_string(),
+        );
+        runtime.execute("op-n", WorkerAction::Noop, &shared);
+        let config = runtime.config.as_ref().unwrap();
+        assert_eq!(config.access_token, "new-access");
+        let credentials = shared.refresh_credentials.read().clone().unwrap();
+        assert_eq!(credentials.refresh_token, "new-refresh");
+        assert_eq!(credentials.integration_client, "client");
+        let payload =
+            initial_config_payload(config, 1, &WebPluginSettings::default(), Some(&credentials));
+        assert_eq!(payload["accessToken"], "new-access");
+        assert_eq!(
+            payload["refresh"],
+            serde_json::json!({"integrationClient":"client","refreshToken":"new-refresh"})
+        );
+        // A refresh token set by 1C afterwards wins over a captured one.
+        shared.events.push(
+            r#"{"event":"token_refreshed","payload":{"accessToken":"newer","refreshToken":"captured"}}"#
+                .to_string(),
+        );
+        shared.events.discard_captured_refresh_token();
+        runtime.execute("op-n", WorkerAction::Noop, &shared);
+        assert_eq!(
+            shared
+                .refresh_credentials
+                .read()
+                .clone()
+                .unwrap()
+                .refresh_token,
+            "new-refresh"
+        );
+        assert_eq!(runtime.config.as_ref().unwrap().access_token, "newer");
+        // A new Init drops captured tokens.
+        shared
+            .events
+            .push(r#"{"event":"token_refreshed","payload":{"accessToken":"stale"}}"#.to_string());
+        runtime.execute(
+            "op-c",
+            WorkerAction::Configure(test_config("init-token")),
+            &shared,
+        );
+        runtime.execute("op-n", WorkerAction::Noop, &shared);
+        assert_eq!(runtime.config.as_ref().unwrap().access_token, "init-token");
+    }
+
+    #[test]
+    fn operation_results_never_carry_token_fields() {
+        let stripped = strip_token_fields(serde_json::json!({
+            "refreshRotated": true, "source": "manual", "accessToken": "x",
+            "nested": [{"token": "y", "keep": 1}]
+        }));
+        assert_eq!(
+            stripped,
+            serde_json::json!({"refreshRotated":true,"source":"manual","nested":[{"keep":1}]})
+        );
+    }
+
+    #[test]
+    fn repeated_configure_keeps_web_plugin_settings() {
+        let shared = Arc::new(SharedState::new());
+        shared.web_plugin_settings.write().lang = "pl-PL".to_string();
+        let mut runtime = WorkerRuntime::new();
+        for company in ["company-1", "company-2"] {
+            let config = RuntimeConfig {
+                api_base_url: "https://api.easy-busy.cloud".to_string(),
+                company_id: company.to_string(),
+                access_token: "secret".to_string(),
+                pipe_name: r"\\.\pipe\EasyBusyChat-test".to_string(),
+                connection: Arc::new(None),
+                chat_menu_actions: None,
+            };
+            assert!(runtime
+                .execute("op-configure", WorkerAction::Configure(config), &shared)
+                .is_completed());
+        }
+        assert_eq!(shared.web_plugin_settings.read().lang, "pl-PL");
+    }
+
+    #[test]
+    fn every_configure_gets_an_unpredictable_pipe_name() {
+        let shared = Arc::new(SharedState::new());
+        let mut runtime = WorkerRuntime::new();
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            runtime.execute(
+                "op-configure",
+                WorkerAction::Configure(test_config("secret")),
+                &shared,
+            );
+            names.push(runtime.config.as_ref().unwrap().pipe_name.clone());
+        }
+        let prefix = r"\\.\pipe\EasyBusyChat-test-";
+        assert!(names
+            .iter()
+            .all(|name| name.len() == prefix.len() + 32 && name.starts_with(prefix)));
+        assert_ne!(names[0], names[1]);
+        // Without a running UI a repeated Init neither starts nor shows a window.
+        assert!(!runtime.window_shown);
+        assert!(runtime.ui_process.is_none());
     }
 
     #[test]
@@ -1247,5 +2019,20 @@ mod tests {
         assert!(!selection.matches(6, "telegram", "account-1", "chat-9"));
         assert!(!selection.matches(7, "telegram", "account-2", "chat-9"));
         assert!(!selection.matches(7, "telegram", "account-1", "chat-8"));
+    }
+    #[test]
+    fn local_api_failure_is_published_to_push_without_a_ui_pipe() {
+        let shared = SharedState::new();
+        shared.set_push_events_enabled(true);
+        let id = shared.operations.create("openChatByIdentity", 1);
+        shared
+            .operations
+            .fail(&id, "api_validation_failed", "The Id field is required.");
+        shared.publish_operation_snapshot(&id);
+        let push: Value = serde_json::from_str(&shared.events.pop_push().unwrap()).unwrap();
+        assert_eq!(push["event"], "operation");
+        assert_eq!(push["payload"]["operationId"], id);
+        assert_eq!(push["payload"]["message"], "The Id field is required.");
+        assert!(shared.events.pop().is_some());
     }
 }

@@ -4,10 +4,16 @@ use std::slice::from_raw_parts;
 /// # Arguments
 /// * `s` - pointer to UTF-16 string
 /// # Returns
-/// `&[u16]` - slice of UTF-16 characters
+/// `&[u16]` - slice of UTF-16 characters including the terminating NUL,
+/// or an empty slice for a null pointer
 /// # Safety
-/// This function is unsafe because it takes a raw pointer and dereferences it
+/// This function is unsafe because it takes a raw pointer and dereferences it.
+/// A non-null `s` must point to a NUL-terminated UTF-16 string.
 pub unsafe fn get_str<'a>(s: *const u16) -> &'a [u16] {
+    if s.is_null() {
+        return &[];
+    }
+
     unsafe fn strlen(s: *const u16) -> usize {
         let mut i = 0;
         while *s.add(i) != 0 {

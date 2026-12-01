@@ -28,6 +28,9 @@ unsafe extern "system" fn set_locale<T: AddInWrapper>(
     loc: *const u16,
 ) {
     guard_unwind(|| unsafe {
+        if loc.is_null() {
+            return;
+        }
         let component = this.get_component();
         let loc = get_str(loc);
         component.addin.set_locale(loc)

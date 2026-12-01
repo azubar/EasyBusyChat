@@ -54,9 +54,26 @@ pub fn normalize_identity(input: &str) -> Result<NormalizedIdentity, IdentityErr
                 message: "normalized phone exceeds 30 characters",
             });
         }
+        // A national number ("0501234567") never matches the international one stored by
+        // messengers and would create a duplicate contact; the country code is not guessed.
+        if compact.trim_start_matches('+').starts_with('0') {
+            return Err(IdentityError {
+                code: "invalid_phone",
+                message:
+                    "phone must be in international format with country code, e.g. +380501234567",
+            });
+        }
         return Ok(NormalizedIdentity {
             identity_type: IdentityType::Phone,
             value: compact,
+        });
+    }
+
+    // "+" marks a phone; a username starting with "+" can still be passed as "@+name".
+    if trimmed.starts_with('+') {
+        return Err(IdentityError {
+            code: "invalid_phone",
+            message: "phone must contain only digits after +, e.g. +380501234567",
         });
     }
 
@@ -95,10 +112,32 @@ mod tests {
     }
 
     #[test]
-    fn detects_local_phone_without_adding_country_code() {
-        let identity = normalize_identity("0501234567").unwrap();
+    fn rejects_national_phone_instead_of_guessing_country_code() {
+        assert_eq!(
+            normalize_identity("0501234567").unwrap_err().code,
+            "invalid_phone"
+        );
+        assert_eq!(
+            normalize_identity("+0501234567").unwrap_err().code,
+            "invalid_phone"
+        );
+        let identity = normalize_identity("380501234567").unwrap();
         assert_eq!(identity.identity_type, IdentityType::Phone);
-        assert_eq!(identity.value, "0501234567");
+        assert_eq!(identity.value, "380501234567");
+    }
+
+    #[test]
+    fn rejects_malformed_plus_phone_instead_of_treating_it_as_username() {
+        for input in ["+380501234567,", "+380 50 123 45 67 доб. 2", "+", "+abc"] {
+            assert_eq!(
+                normalize_identity(input).unwrap_err().code,
+                "invalid_phone",
+                "{input}"
+            );
+        }
+        let identity = normalize_identity("@+name").unwrap();
+        assert_eq!(identity.identity_type, IdentityType::Username);
+        assert_eq!(identity.value, "+name");
     }
 
     #[test]

@@ -1,7 +1,11 @@
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Pull-queue bound while push mode is on: 1C gets events through ExternalEvent, so
+/// GetLastEvent only needs the most recent ones and evictions are not losses.
+const PUSH_MODE_PULL_CAPACITY: usize = 100;
 
 /// Thread-safe event queue.
 /// Populated by the Named Pipe reader thread.
@@ -10,7 +14,77 @@ pub struct EventQueue {
     queue: Mutex<VecDeque<String>>,
     max_size: usize,
     dropped: AtomicU64,
-    command_results: Mutex<HashMap<String, Value>>,
+    command_results: Mutex<CommandResults>,
+    push_queue: Mutex<VecDeque<PushEvent>>,
+    push_enabled: AtomicBool,
+    /// Tokens of the latest `token_refreshed` event, applied by the command worker to the
+    /// stored configuration (so a later UI start uses them). Never logged.
+    captured_tokens: Mutex<Option<CapturedTokens>>,
+}
+
+/// Credentials carried by a `token_refreshed` event. No Debug on purpose.
+#[derive(Clone)]
+pub struct CapturedTokens {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+}
+
+/// A push-queue item with the fields the queue needs, parsed once in `push`.
+struct PushEvent {
+    json: String,
+    /// `operationId` of an `operation` snapshot.
+    operation_id: Option<String>,
+    priority: bool,
+}
+
+/// Late `commandResult` payloads by operation id; the oldest is evicted first.
+#[derive(Default)]
+struct CommandResults {
+    entries: HashMap<String, (u64, Value)>,
+    /// Insertion order as (sequence, id); stale items (taken or re-inserted) are skipped.
+    order: VecDeque<(u64, String)>,
+    next_sequence: u64,
+}
+
+impl CommandResults {
+    fn insert(&mut self, operation_id: &str, payload: Value, max_size: usize) {
+        if !self.entries.contains_key(operation_id) {
+            while self.entries.len() >= max_size {
+                let Some((sequence, oldest)) = self.order.pop_front() else {
+                    break;
+                };
+                if self.is_current(&oldest, sequence) {
+                    self.entries.remove(&oldest);
+                }
+            }
+        }
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        self.entries
+            .insert(operation_id.to_string(), (sequence, payload));
+        self.order.push_back((sequence, operation_id.to_string()));
+        // Taken results leave stale order items; drop them before they pile up.
+        if self.order.len() > max_size.saturating_mul(2) {
+            let entries = &self.entries;
+            self.order.retain(|(sequence, id)| {
+                entries
+                    .get(id)
+                    .is_some_and(|(current, _)| current == sequence)
+            });
+        }
+    }
+
+    fn is_current(&self, operation_id: &str, sequence: u64) -> bool {
+        self.entries
+            .get(operation_id)
+            .is_some_and(|(current, _)| *current == sequence)
+    }
+
+    fn take(&mut self, operation_id: &str) -> Option<Value> {
+        self.entries
+            .remove(operation_id)
+            .map(|(_, payload)| payload)
+    }
 }
 
 impl EventQueue {
@@ -23,19 +97,72 @@ impl EventQueue {
             queue: Mutex::new(VecDeque::new()),
             max_size: max_size.max(1),
             dropped: AtomicU64::new(0),
-            command_results: Mutex::new(HashMap::new()),
+            command_results: Mutex::new(CommandResults::default()),
+            push_queue: Mutex::new(VecDeque::new()),
+            push_enabled: AtomicBool::new(false),
+            captured_tokens: Mutex::new(None),
         }
     }
 
     /// Add an event (from IPC reader thread)
     pub fn push(&self, event_json: String) {
-        self.capture_command_result(&event_json);
+        let event = serde_json::from_str::<Value>(&event_json).ok();
+        if let Some(event) = event.as_ref() {
+            self.capture(event);
+        }
+        let push_enabled = self.push_enabled.load(Ordering::Acquire);
+        let pushed = push_enabled.then(|| PushEvent {
+            json: event_json.clone(),
+            operation_id: event.as_ref().and_then(operation_id),
+            priority: event.as_ref().is_some_and(priority_event),
+        });
+        self.push_pull(event_json, push_enabled);
+        if let Some(pushed) = pushed {
+            self.push_to_push_queue(pushed);
+        }
+    }
+
+    /// In push mode the pull queue keeps only recent events and its evictions are not
+    /// counted: ExternalEvent delivers them, GetDroppedEventCount reports push losses.
+    fn push_pull(&self, event_json: String, push_enabled: bool) {
+        let capacity = if push_enabled {
+            self.max_size.min(PUSH_MODE_PULL_CAPACITY)
+        } else {
+            self.max_size
+        };
         let mut q = self.queue.lock();
-        if q.len() >= self.max_size {
+        while q.len() >= capacity {
             q.pop_front();
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+            if !push_enabled {
+                self.record_dropped();
+            }
         }
         q.push_back(event_json);
+    }
+
+    fn push_to_push_queue(&self, event: PushEvent) {
+        let mut push = self.push_queue.lock();
+        // The latest operation snapshot supersedes queued/running snapshots of that operation.
+        if let Some(id) = event.operation_id.as_deref() {
+            if let Some(index) = push
+                .iter()
+                .position(|old| old.operation_id.as_deref() == Some(id))
+            {
+                push.remove(index);
+            }
+        }
+        if push.len() >= self.max_size {
+            if let Some(index) = push.iter().position(|old| !old.priority) {
+                push.remove(index);
+            } else if event.priority {
+                push.pop_front();
+            } else {
+                self.record_dropped();
+                return;
+            }
+            self.record_dropped();
+        }
+        push.push_back(event);
     }
 
     /// Get next event (from 1C thread)
@@ -59,31 +186,108 @@ impl EventQueue {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    pub fn take_command_result(&self, operation_id: &str) -> Option<Value> {
-        self.command_results.lock().remove(operation_id)
+    pub fn set_push_enabled(&self, enabled: bool) {
+        self.push_enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            self.push_queue.lock().clear();
+        }
     }
 
-    fn capture_command_result(&self, event_json: &str) {
-        let Ok(event) = serde_json::from_str::<Value>(event_json) else {
+    pub fn pop_push(&self) -> Option<String> {
+        self.push_queue.lock().pop_front().map(|event| event.json)
+    }
+
+    pub fn record_dropped(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn take_command_result(&self, operation_id: &str) -> Option<Value> {
+        self.command_results.lock().take(operation_id)
+    }
+
+    /// The tokens of the latest `token_refreshed` event, once.
+    pub fn take_captured_tokens(&self) -> Option<CapturedTokens> {
+        self.captured_tokens.lock().take()
+    }
+
+    /// A refresh token set by 1C (SetRefreshToken) supersedes one captured earlier.
+    pub fn discard_captured_refresh_token(&self) {
+        if let Some(tokens) = self.captured_tokens.lock().as_mut() {
+            tokens.refresh_token = None;
+        }
+    }
+
+    /// Init starts a new authentication context: earlier refreshed tokens no longer apply.
+    pub fn discard_captured_tokens(&self) {
+        self.captured_tokens.lock().take();
+    }
+
+    fn capture(&self, event: &Value) {
+        match event.get("event").and_then(Value::as_str) {
+            Some("commandResult") => self.capture_command_result(event),
+            Some("token_refreshed") => self.capture_tokens(event),
+            _ => {}
+        }
+    }
+
+    fn capture_tokens(&self, event: &Value) {
+        let payload = event.get("payload");
+        let text = |key: &str| {
+            payload
+                .and_then(|payload| payload.get(key))
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty() && !text.chars().any(char::is_control))
+                .map(str::to_string)
+        };
+        let Some(access_token) = text("accessToken") else {
             return;
         };
-        if event.get("event").and_then(Value::as_str) != Some("commandResult") {
-            return;
-        }
-        let Some(payload) = event.get("payload").cloned() else {
+        let refresh_token = text("refreshToken");
+        let mut captured = self.captured_tokens.lock();
+        // A newer access token without a new refresh token keeps an earlier captured one.
+        let refresh_token =
+            refresh_token.or_else(|| captured.as_ref().and_then(|old| old.refresh_token.clone()));
+        *captured = Some(CapturedTokens {
+            access_token,
+            refresh_token,
+        });
+    }
+
+    fn capture_command_result(&self, event: &Value) {
+        let Some(payload) = event.get("payload") else {
             return;
         };
         let Some(operation_id) = payload.get("operationId").and_then(Value::as_str) else {
             return;
         };
+        self.command_results
+            .lock()
+            .insert(operation_id, payload.clone(), self.max_size);
+    }
+}
 
-        let mut results = self.command_results.lock();
-        if results.len() >= self.max_size && !results.contains_key(operation_id) {
-            if let Some(oldest_key) = results.keys().next().cloned() {
-                results.remove(&oldest_key);
-            }
-        }
-        results.insert(operation_id.to_string(), payload);
+fn operation_id(event: &Value) -> Option<String> {
+    if event.get("event")?.as_str()? != "operation" {
+        return None;
+    }
+    event
+        .get("payload")?
+        .get("operationId")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn priority_event(event: &Value) -> bool {
+    match event.get("event").and_then(Value::as_str) {
+        Some("commandResult" | "error") => true,
+        Some("operation") => matches!(
+            event
+                .get("payload")
+                .and_then(|p| p.get("state"))
+                .and_then(Value::as_str),
+            Some("completed" | "failed" | "cancelled" | "timed_out")
+        ),
+        _ => false,
     }
 }
 
@@ -173,5 +377,122 @@ mod tests {
         assert_eq!(queue.dropped_count(), 1);
         assert_eq!(queue.pop().as_deref(), Some("two"));
         assert_eq!(queue.pop().as_deref(), Some("three"));
+    }
+    #[test]
+    fn operation_final_snapshot_is_available_in_both_pull_and_push() {
+        let q = EventQueue::with_capacity(2);
+        q.set_push_enabled(true);
+        q.push(json_event(
+            "operation",
+            serde_json::json!({"operationId":"op-1","state":"running"}),
+        ));
+        q.push(json_event("operation",serde_json::json!({"operationId":"op-1","state":"failed","code":"api_validation_failed"})));
+        let pushed: Value = serde_json::from_str(&q.pop_push().unwrap()).unwrap();
+        assert_eq!(pushed["payload"]["state"], "failed");
+        assert!(q.pop_push().is_none());
+        assert!(q.pop().unwrap().contains("running"));
+        assert!(q.pop().unwrap().contains("failed"));
+    }
+    fn json_event(event: &str, payload: Value) -> String {
+        serde_json::json!({"event":event,"payload":payload}).to_string()
+    }
+    #[test]
+    fn push_overflow_preserves_terminal_result_and_counts_notification_loss() {
+        let q = EventQueue::with_capacity(2);
+        q.set_push_enabled(true);
+        q.push(json_event("notification", Value::Null));
+        q.push(json_event("notification", Value::Null));
+        q.push(json_event(
+            "operation",
+            serde_json::json!({"operationId":"op-1","state":"failed"}),
+        ));
+        // Only the push-queue loss counts; the pull queue is not read in push mode.
+        assert_eq!(q.dropped_count(), 1);
+        let a = q.pop_push().unwrap();
+        let b = q.pop_push().unwrap();
+        assert!(a.contains("notification"));
+        assert!(b.contains("failed"));
+        q.set_push_enabled(false);
+        assert!(q.pop_push().is_none());
+    }
+
+    #[test]
+    fn push_mode_bounds_pull_queue_without_counting_drops() {
+        let q = EventQueue::with_capacity(1000);
+        q.set_push_enabled(true);
+        for i in 0..(PUSH_MODE_PULL_CAPACITY + 50) {
+            q.push(json_event("notification", serde_json::json!({ "n": i })));
+        }
+        assert_eq!(q.dropped_count(), 0);
+        assert_eq!(q.queue.lock().len(), PUSH_MODE_PULL_CAPACITY);
+        assert!(q.pop().unwrap().contains(r#""n":50"#));
+        assert_eq!(q.push_queue.lock().len(), PUSH_MODE_PULL_CAPACITY + 50);
+
+        q.set_push_enabled(false);
+        let q = EventQueue::with_capacity(3);
+        for i in 0..5 {
+            q.push(format!("event_{i}"));
+        }
+        assert_eq!(q.dropped_count(), 2);
+        assert_eq!(q.pop().as_deref(), Some("event_2"));
+    }
+
+    #[test]
+    fn push_queue_items_keep_precomputed_operation_and_priority() {
+        let q = EventQueue::with_capacity(10);
+        q.set_push_enabled(true);
+        q.push("not json".to_string());
+        q.push(json_event(
+            "operation",
+            serde_json::json!({"operationId":"op-1","state":"running"}),
+        ));
+        q.push(json_event("error", Value::Null));
+        {
+            let push = q.push_queue.lock();
+            assert_eq!(push[0].operation_id, None);
+            assert!(!push[0].priority);
+            assert_eq!(push[1].operation_id.as_deref(), Some("op-1"));
+            assert!(!push[1].priority);
+            assert!(push[2].priority);
+        }
+        q.push(json_event(
+            "operation",
+            serde_json::json!({"operationId":"op-1","state":"completed"}),
+        ));
+        let push = q.push_queue.lock();
+        assert_eq!(push.len(), 3);
+        assert!(push[2].priority);
+        assert!(push[2].json.contains("completed"));
+    }
+
+    #[test]
+    fn command_results_evict_the_oldest_entry() {
+        let q = EventQueue::with_capacity(3);
+        let result = |id: &str| {
+            json_event(
+                "commandResult",
+                serde_json::json!({"operationId": id, "success": true}),
+            )
+        };
+        for id in ["op-1", "op-2", "op-3"] {
+            q.push(result(id));
+        }
+        // Re-inserting op-1 makes it the newest; taking op-2 frees a slot.
+        q.push(result("op-1"));
+        assert!(q.take_command_result("op-2").is_some());
+        q.push(result("op-4"));
+        q.push(result("op-5"));
+        assert!(q.take_command_result("op-3").is_none());
+        for id in ["op-1", "op-4", "op-5"] {
+            assert!(q.take_command_result(id).is_some(), "{id}");
+        }
+
+        // Stale order items from taken results stay bounded.
+        for i in 0..100 {
+            let id = format!("op-x{i}");
+            q.push(result(&id));
+            assert!(q.take_command_result(&id).is_some());
+        }
+        assert!(q.command_results.lock().order.len() <= 6);
     }
 }

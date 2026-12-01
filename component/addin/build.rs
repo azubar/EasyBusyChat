@@ -90,6 +90,12 @@ fn main() {
     }
 
     std::fs::copy(&rc_source, &rc_dest).expect("Failed to copy resource.rc");
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    std::fs::write(
+        Path::new(&out_dir).join("version.rc"),
+        version_resource(&version),
+    )
+    .expect("Failed to write version.rc");
 
     embed_resource::compile(&rc_dest, embed_resource::NONE);
 
@@ -105,6 +111,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", PathBuf::from(path).display());
     }
     for input in [
+        "Cargo.toml",
         "../Cargo.toml",
         "../Cargo.lock",
         "../.cargo/config.toml",
@@ -118,6 +125,51 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={input}");
     }
+}
+
+/// VERSIONINFO block: FileVersion/ProductVersion are the package version, so the
+/// DLL properties dialog and (Get-Item).VersionInfo show the release number.
+fn version_resource(version: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let mut parts: Vec<u16> = core
+        .split('.')
+        .map(|part| part.parse().expect("Package version must be numeric"))
+        .collect();
+    parts.resize(4, 0);
+    let numeric = parts
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"1 VERSIONINFO
+FILEVERSION {numeric}
+PRODUCTVERSION {numeric}
+FILEFLAGSMASK 0x3FL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x2L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "EasyBusyChat 1C Native API add-in"
+            VALUE "FileVersion", "{version}"
+            VALUE "InternalName", "EasyBusyChat"
+            VALUE "OriginalFilename", "EasyBusyChat.dll"
+            VALUE "ProductName", "EasyBusyChat"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#
+    )
 }
 
 fn validate_ui_exe(path: &Path, target: &str) {

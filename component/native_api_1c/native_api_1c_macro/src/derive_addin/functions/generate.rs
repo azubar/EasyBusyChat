@@ -52,7 +52,7 @@ pub fn func_call_tkn(func: &FuncDesc, set_to: Option<&Ident>) -> TokenStream {
 
     if let Some(set_to) = set_to {
         let return_ty = func.return_value.ty.clone().unwrap();
-        let result_wrap = expr_to_os_value(&quote! { call_result }, &return_ty, true);
+        let result_wrap = expr_to_os_value(&quote! { call_result }, &return_ty);
         func_call.extend(quote! {
             let #set_to
         });
@@ -90,7 +90,7 @@ fn gen_param_prep(
     let post_call = if !param.out_param {
         quote! {}
     } else {
-        let param_wrap = expr_to_os_value(&param_ident.to_token_stream(), param_ty, false);
+        let param_wrap = expr_to_os_value(&param_ident.to_token_stream(), param_ty);
         let mut q = quote! {
             params[#param_index]
         };

@@ -7,11 +7,17 @@
 ```powershell
 python -m unittest discover -s tests -p 'test_*.py'
 node component/scripts/check-release-defaults.cjs
+node component/scripts/check-win7-imports.cjs --self-test
+node component/scripts/test-web-plugin-settings.cjs
+node component/scripts/test-chat-actions-0.7.cjs
+node component/scripts/test-page-0.7.1.cjs
+node component/scripts/test-page-0.8.0.cjs
+node component/scripts/test-page-0.8.1.cjs
 node tests/frontend-repro.cjs
 ./tests/run-pipe-repro.ps1
 ```
 
-XML/PE-перевірки не замінюють перевірку застосовності платформи. Frontend harness використовує синтетичні дані і не викликає зовнішній сервіс; pipe harness перевіряє локальний Windows IPC.
+`check-release-defaults.cjs` перевіряє стандартні параметри поставки, зокрема таблицю дозволів і заборон CSP. `test-*.cjs` перевіряють сторінку UI (`ui/frontend/index.html`) без запуску WebView2. XML/PE-перевірки не замінюють перевірку застосовності платформи. Frontend harness використовує синтетичні дані і не викликає зовнішній сервіс; pipe harness перевіряє локальний Windows IPC.
 
 Для Rust запускайте Cargo саме з `component`, щоб він прочитав `.cargo/config.toml` зі статичним CRT:
 
@@ -37,7 +43,21 @@ rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 ./component/scripts/build-release.ps1 -Target i686-pc-windows-msvc
 ```
 
-Результат: `component/target/<target>/release/EasyBusyChat.dll`. UI збирається в `component/target/ui_target/<target>/release/EasyBusyUI.exe` та вбудовується в DLL. Скрипт перевіряє PE-архітектуру і незмінність SHA-256 UI. `-SigningThumbprint <thumbprint>` вмикає підпис UI перед вбудовуванням, потім підпис DLL; потрібен `signtool`. Без цього параметра результат непідписаний.
+Результат: `component/target/<target>/release/EasyBusyChat.dll`. UI збирається в `component/target/ui_target/<target>/release/EasyBusyUI.exe` та вбудовується в DLL. `-OutputRoot <каталог>` змінює корінь `target`. Скрипт перевіряє PE-архітектуру і незмінність SHA-256 UI.
+
+Для перевірки готової DLL: `./component/scripts/test-dll-smoke.ps1 -Target <target> -Dll <DLL> -ExpectedVersion 0.8.2 [-ExpectedUI <EXE>]`. Smoke виконує 20 циклів LoadLibrary/FreeLibrary, перевіряє методи та їхню арність, `Version` і, за потреби, байти вбудованого UI.
+
+## DLL для Windows 7 / Windows Server 2008 R2
+
+Цілі `x86_64-win7-windows-msvc` і `i686-win7-windows-msvc` — tier 3: стандартна бібліотека збирається з джерел на закріпленому nightly.
+
+```powershell
+rustup toolchain install nightly-2026-11-20 --profile minimal --component rust-src
+./component/scripts/build-release.ps1 -Target x86_64-win7-windows-msvc
+./component/scripts/build-release.ps1 -Target i686-win7-windows-msvc
+```
+
+Скрипт робить локальну копію залежності `ctor` з виправленою умовою цілі та окремий lockfile у `target/win7`; основний `Cargo.lock` не змінюється, а склад пакетів звіряється з ним після збірки. `check-win7-imports.cjs` перевіряє, що UI і DLL не імпортують функції Windows 8+. Єдиний виняток — відкладений імпорт `advapi32!EventSetInformation`, для якого на Windows 7 підставляється заглушка. Вимоги до Windows 7 (WebView2 Runtime 109 Fixed Version, TLS 1.2 у WinHTTP, проксі) — у [component-api.md](component-api.md#126-windows-7--windows-server-2008-r2). `-SigningThumbprint <thumbprint>` вмикає підпис UI перед вбудовуванням, потім підпис DLL; потрібен `signtool`. Без цього параметра результат непідписаний.
 
 Стандартні параметри: статичний CRT, origin `https://tauri.localhost`, iframe analytics/YouTube та DevTools. Не перевизначайте `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` для стандартної поставки.
 

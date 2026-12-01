@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_HISTORY_LIMIT: usize = 512;
+/// Action of the operation queued by Init.
+const NON_CANCELLABLE_ACTION: &str = "configure";
 static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -183,7 +185,9 @@ impl OperationStore {
         let Some(snapshot) = inner.entries.get_mut(operation_id) else {
             return false;
         };
-        if snapshot.state.is_terminal() {
+        // Init has already switched the component to the new context; cancelling its queued
+        // `configure` would leave the worker on the old one.
+        if snapshot.state.is_terminal() || snapshot.action == NON_CANCELLABLE_ACTION {
             return false;
         }
         // The UI may already have applied a running command. Report uncertainty
@@ -200,15 +204,30 @@ impl OperationStore {
         true
     }
 
-    pub fn set_cancelled_result(&self, operation_id: &str, result: Option<Value>) -> bool {
+    /// The worker's own cancellation of an operation it was executing (shutdown, or a
+    /// cancellation it observed). Unlike `cancel` it also applies to `configure`: the refusal
+    /// guards only the public CancelOperation, and the worker must still be able to end a
+    /// configure it could not finish. An operation already cancelled keeps that state and only
+    /// gets `result`; a terminal one is left alone.
+    pub fn finish_cancelled(&self, operation_id: &str, result: Option<Value>) -> bool {
         let mut inner = self.inner.lock();
-        if let Some(snapshot) = inner.entries.get_mut(operation_id) {
-            if snapshot.state == OperationState::Cancelled {
-                snapshot.result = result;
-                return true;
-            }
+        let Some(snapshot) = inner.entries.get_mut(operation_id) else {
+            return false;
+        };
+        if snapshot.state == OperationState::Cancelled {
+            snapshot.result = result;
+            return true;
         }
-        false
+        if snapshot.state.is_terminal() {
+            return false;
+        }
+        snapshot.state = OperationState::Cancelled;
+        snapshot.code = "cancelled".into();
+        snapshot.message = "Operation cancelled".into();
+        snapshot.result = result;
+        snapshot.timestamp = timestamp_millis();
+        self.prune_terminal_entries(&mut inner);
+        true
     }
 
     pub fn is_cancelled(&self, operation_id: &str) -> bool {
@@ -335,6 +354,17 @@ mod tests {
     }
 
     #[test]
+    fn configure_operation_is_not_cancellable() {
+        let store = OperationStore::new();
+        let id = store.create("configure", 1);
+
+        assert!(!store.cancel(&id));
+        assert!(store.mark_running(&id));
+        assert!(!store.cancel(&id));
+        assert!(!store.is_cancelled(&id));
+    }
+
+    #[test]
     fn unknown_operation_has_explicit_status() {
         let store = OperationStore::new();
         let json: serde_json::Value = serde_json::from_str(&store.status_json("missing"))
@@ -430,6 +460,46 @@ mod tests {
             store.is_cancelled(&id),
             "eviction must not restart a cancelled command"
         );
+    }
+
+    #[test]
+    fn worker_can_finish_a_configure_as_cancelled() {
+        let store = OperationStore::new();
+        let id = store.create("configure", 1);
+        assert!(store.mark_running(&id));
+        assert!(
+            !store.cancel(&id),
+            "CancelOperation still refuses configure"
+        );
+
+        assert!(store.finish_cancelled(&id, Some(serde_json::json!({"k": 1}))));
+        let snapshot = store.snapshot(&id).unwrap();
+        assert_eq!(snapshot.state, OperationState::Cancelled);
+        assert_eq!(snapshot.code, "cancelled");
+        assert_eq!(snapshot.result.unwrap()["k"], 1);
+        assert!(!store.complete(&id, "late", ""));
+    }
+
+    #[test]
+    fn finish_cancelled_keeps_a_cancelled_state_and_skips_terminal_ones() {
+        let store = OperationStore::new();
+        let cancelled = store.create("navigate", 1);
+        store.mark_running(&cancelled);
+        assert!(store.cancel(&cancelled));
+        assert!(store.finish_cancelled(&cancelled, None));
+        let snapshot = store.snapshot(&cancelled).unwrap();
+        assert_eq!(snapshot.state, OperationState::Cancelled);
+        assert!(snapshot.result.is_none());
+
+        let completed = store.create("configure", 1);
+        store.mark_running(&completed);
+        store.complete(&completed, "ok", "");
+        assert!(!store.finish_cancelled(&completed, None));
+        assert_eq!(
+            store.snapshot(&completed).unwrap().state,
+            OperationState::Completed
+        );
+        assert!(!store.finish_cancelled("missing", None));
     }
 
     #[test]

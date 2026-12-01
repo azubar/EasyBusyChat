@@ -47,10 +47,15 @@ impl log::Log for RuntimeLogger {
             if backup.exists() {
                 let _ = std::fs::remove_file(&backup);
             }
-            if std::fs::rename(&path, backup).is_err() {
-                return;
-            }
+            let rotated = std::fs::rename(&path, backup).is_ok();
             *guard = open_log(&path).ok();
+            if !rotated {
+                // Keep logging into the current file (e.g. the backup is locked by a viewer);
+                // the next rotation attempt comes after another MAX_LOG_BYTES.
+                if let Some(active) = guard.as_mut() {
+                    active.bytes = 0;
+                }
+            }
         }
         if let Some(active) = guard.as_mut() {
             if active.file.write_all(line.as_bytes()).is_ok() {
@@ -179,6 +184,49 @@ mod tests {
             .unwrap()
             .contains("enabled diagnostic"));
     }
+    #[test]
+    fn failed_rotation_keeps_logging_into_the_current_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../target/logger-rotation-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.log");
+        // A non-empty directory in place of the backup makes both remove and rename fail.
+        let backup = path.with_extension("log.1");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("keep"), b"x").unwrap();
+        std::fs::write(&path, b"").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_LOG_BYTES)
+            .unwrap();
+        let logger = RuntimeLogger {
+            enabled: AtomicBool::new(true),
+            file: Mutex::new(Some(open_log(&path).unwrap())),
+        };
+        for text in [
+            "first after failed rotation",
+            "second after failed rotation",
+        ] {
+            logger.log(
+                &log::Record::builder()
+                    .level(log::Level::Info)
+                    .args(format_args!("{text}"))
+                    .build(),
+            );
+        }
+        logger.flush();
+        let contents = std::fs::read(&path).unwrap();
+        let tail = String::from_utf8_lossy(&contents[MAX_LOG_BYTES as usize..]);
+        assert!(tail.contains("first after failed rotation"));
+        assert!(tail.contains("second after failed rotation"));
+        drop(logger);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn default_log_path_is_explicit_and_stable() {
         assert_eq!(

@@ -1,13 +1,18 @@
 #![allow(non_snake_case)]
 
+mod chat_ops;
 mod component;
 mod contact_identity;
+mod draft;
 mod event_queue;
 mod extractor;
 mod ipc;
 mod logger;
 mod operations;
 mod process;
+mod token_refresh;
+mod web_plugin_settings;
+mod webhook;
 mod worker;
 
 use component::EasyBusyChatAddIn;
