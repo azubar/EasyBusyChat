@@ -25,51 +25,8 @@
         (function () {
             'use strict';
 
-            // ── Console logging bridge to Tauri ─────────────────────────────────
-            var _originalLog = console.log;
-            var _originalWarn = console.warn;
-            var _originalError = console.error;
-            var _inConsoleLog = false;
-
-            function _forwardLog(level, args) {
-                if (_inConsoleLog) return;
-                _inConsoleLog = true;
-                try {
-                    var message = Array.prototype.slice.call(args).map(function(arg) {
-                        if (typeof arg === 'object') {
-                            try { return JSON.stringify(arg); } catch(e) { return String(arg); }
-                        }
-                        return String(arg);
-                    }).join(' ');
-
-                    if (window.__TAURI__ && window.__TAURI__.core) {
-                        window.__TAURI__.core.invoke('on_webview_message', {
-                            payload: JSON.stringify({
-                                event: 'console_log',
-                                level: level,
-                                message: message
-                            })
-                        }).catch(function() {});
-                    }
-                } catch(e) {
-                    // Ignore
-                } finally {
-                    _inConsoleLog = false;
-                }
-            }
-
-            console.log = function() {
-                _originalLog.apply(console, arguments);
-                _forwardLog('info', arguments);
-            };
-            console.warn = function() {
-                _originalWarn.apply(console, arguments);
-                _forwardLog('warn', arguments);
-            };
-            console.error = function() {
-                _originalError.apply(console, arguments);
-                _forwardLog('error', arguments);
-            };
+            // The plugin's console output stays in DevTools only: it is not forwarded to the
+            // UI process (it may contain chat text or a token in a WebSocket URL).
 
             // ── Polyfill for window.chrome.webview ───────────────────────────────
             var _listeners = [];
@@ -470,11 +427,17 @@
                 });
             }
 
+            // Built-in loader; SetWebPluginSettings pluginUrl replaces it (its origin is added to
+            // the page CSP by the UI process).
+            var defaultPluginUrl = 'https://chats.easy-busy.cloud/plugin/loader.js?v=20260510';
             var chatSettings = {
                 companyId: '',
                 accessToken: '',
                 lang: 'uk-UA',
-                pluginUrl: 'https://chats.easy-busy.cloud/plugin/loader.js?v=20260510',
+                pluginUrl: defaultPluginUrl,
+                // pluginUrl / cspSources as set by 1C (null = not set).
+                customPluginUrl: null,
+                cspSources: null,
                 muted: false,
                 theme: { colors: {} },
                 // Optional renderChatsApp options (view, chatActionsLayout, ...): only present ones are passed.
@@ -522,6 +485,34 @@
                 return api && typeof api === 'object' && typeof api.apiVersion === 'number' ? api.apiVersion : null;
             }
 
+            // Same rules as plugin_csp.rs (the DLL and the UI process check them too).
+            var hostNamePattern = /^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/i;
+            function isHostName(host) {
+                return hostNamePattern.test(host) && !/^[0-9]+$/.test(host.split('.').pop());
+            }
+            function normalizePluginUrl(value) {
+                if (typeof value !== 'string') throw new Error('Invalid web plugin setting pluginUrl');
+                value = value.trim();
+                if (!value) return null;
+                var match = /^https:\/\/([^\/?#]*)/.exec(value);
+                if (value.length > 2048 || /[\s"'<>\\`]/.test(value) || /[\u0000-\u001f\u007f]/.test(value) ||
+                    !match || !isHostName(match[1])) {
+                    throw new Error('Invalid web plugin setting pluginUrl');
+                }
+                return value;
+            }
+            function normalizeCspSources(value) {
+                if (!Array.isArray(value) || value.length > 50) throw new Error('Invalid web plugin setting cspSources');
+                var result = [];
+                value.forEach(function (source) {
+                    var match = typeof source === 'string' && /^(https|wss):\/\/(\*\.)?(.+)$/i.exec(source.trim());
+                    if (!match || !isHostName(match[3])) throw new Error('Invalid web plugin setting cspSources');
+                    var normalized = match[1].toLowerCase() + '://' + (match[2] || '') + match[3].toLowerCase();
+                    if (result.indexOf(normalized) < 0) result.push(normalized);
+                });
+                return result.length ? result : null;
+            }
+
             function normalizeWebPluginSettings(source) {
                 if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('Web plugin settings must be an object');
                 if (!supportedLanguages[source.lang]) throw new Error('Unsupported web plugin language');
@@ -552,7 +543,9 @@
                 });
                 var result = { lang: source.lang, muted: source.muted, theme: theme, options: options,
                     dynamicChatActions: false, dynamicChatActionsTimeoutMs: 3000, unreadChangedDebounceMs: 0, authMode: 'memory',
-                    notificationSound: null };
+                    notificationSound: null, pluginUrl: null, cspSources: null };
+                if (source.pluginUrl !== undefined) result.pluginUrl = normalizePluginUrl(source.pluginUrl);
+                if (source.cspSources !== undefined) result.cspSources = normalizeCspSources(source.cspSources);
                 if (source.dynamicChatActions !== undefined) {
                     if (typeof source.dynamicChatActions !== 'boolean') throw new Error('Invalid web plugin setting dynamicChatActions');
                     result.dynamicChatActions = source.dynamicChatActions;
@@ -598,7 +591,33 @@
                 settings.unreadChangedDebounceMs = chatSettings.unreadChangedDebounceMs;
                 settings.authMode = chatSettings.authMode;
                 if (chatSettings.notificationSound !== null) settings.notificationSound = chatSettings.notificationSound;
+                if (chatSettings.customPluginUrl !== null) settings.pluginUrl = chatSettings.customPluginUrl;
+                if (chatSettings.cspSources !== null) settings.cspSources = chatSettings.cspSources.slice();
                 return settings;
+            }
+
+            // ── pluginUrl / cspSources: a page reload applies them ───────────────
+            // The CSP header and the loaded loader script are fixed for a page load. The UI
+            // process serves the next load with the current settings; at most 3 reloads a minute
+            // so a settings mismatch can never loop.
+            var settingsReloadKey = 'easybusy:settingsReloads';
+            var pluginSourcesReloadPending = false;
+            function reloadForPluginSources(reason) {
+                if (pluginSourcesReloadPending) return true;
+                var now = Date.now();
+                var recent = [];
+                try { recent = JSON.parse(window.sessionStorage.getItem(settingsReloadKey) || '[]'); } catch (e) { recent = []; }
+                recent = (Array.isArray(recent) ? recent : []).filter(function (at) { return typeof at === 'number' && now - at < 60000; });
+                if (recent.length >= 3) {
+                    console.warn('easy_busy_chats: plugin sources reload skipped (too frequent)');
+                    return false;
+                }
+                recent.push(now);
+                try { window.sessionStorage.setItem(settingsReloadKey, JSON.stringify(recent)); } catch (e) { return false; }
+                pluginSourcesReloadPending = true;
+                postHostEvent('webviewReady', { configReady: false, source: 'pluginSourcesReload', reason: reason });
+                setTimeout(function () { window.location.reload(); }, 500);
+                return true;
             }
 
             // ── Notification sound (notificationSound) ───────────────────────────
@@ -641,6 +660,8 @@
                 // Written when 1C sets or changes it (the first value of this page included), so an
                 // unrelated settings update does not undo a switch the user flipped in the plugin.
                 var soundChanged = next.notificationSound !== null && next.notificationSound !== chatSettings.notificationSound;
+                var sourcesChanged = next.pluginUrl !== chatSettings.customPluginUrl ||
+                    JSON.stringify(next.cspSources) !== JSON.stringify(chatSettings.cspSources);
                 var wasConversation = chatSettings.pluginOptions.view === 'conversation';
                 chatSettings.lang = next.lang;
                 chatSettings.muted = next.muted;
@@ -652,14 +673,22 @@
                 chatSettings.authMode = next.authMode;
                 chatSettings.notificationSound = next.notificationSound;
                 if (soundChanged) applyNotificationSound(next.notificationSound);
+                chatSettings.customPluginUrl = next.pluginUrl;
+                chatSettings.cspSources = next.cspSources;
+                chatSettings.pluginUrl = next.pluginUrl || defaultPluginUrl;
+                // A loaded loader (and the page CSP) cannot change: reload once the UI process has
+                // stored the settings (after this command's result).
+                var reloadScheduled = sourcesChanged && !!document.getElementById('easybusy-loader-script') &&
+                    reloadForPluginSources('settings');
                 if (themeChanged) {
                     chatSettings.theme = next.theme;
                     pluginTheme = toPluginTheme(next.theme);
                 }
                 if (document.documentElement) document.documentElement.lang = next.lang;
                 var renderNeeded = languageChanged || mutedChanged || themeChanged || optionsChanged;
-                var changed = renderNeeded || dynamicChanged || authModeChanged || soundChanged;
+                var changed = renderNeeded || dynamicChanged || authModeChanged || soundChanged || sourcesChanged;
                 var result = { lang: next.lang, effectiveLang: effectivePluginLang(next.lang), pluginApiVersion: pluginApiVersion() };
+                if (reloadScheduled) return Object.assign({ rendered: chatAppRendered, changed: true, reloadScheduled: true }, result);
                 if (!chatAppRendered || !lastRenderSelection) {
                     return Object.assign({ rendered: false, changed: changed, appliedOnFirstRender: true }, result);
                 }
@@ -1166,6 +1195,8 @@
                 if (!window.__TAURI__ || !window.__TAURI__.core) return Promise.reject(new Error('Tauri недоступний'));
                 configLoading = window.__TAURI__.core.invoke('get_config').then(function (config) {
                     if (!config) return false;
+                    // Served with other pluginUrl / cspSources than the current ones.
+                    if (config.cspReloadRequired && reloadForPluginSources('config')) return false;
                     if (chatSettings.generation !== Number(config.generation || 1) || chatSettings.companyId !== config.companyId) {
                         cancelPendingActions('Конфігурацію чату змінено');
                     }

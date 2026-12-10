@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/v2/tooling/cli/schema.json",
   "productName": "EasyBusyUI",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "identifier": "com.easybusychat.ui",
   "build": {
     "frontendDist": "./frontend",
@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' data:; connect-src 'self' ipc: https://ipc.localhost https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat wss://easy-busy.cloud wss://*.easy-busy.cloud wss://easy-busy.chat wss://*.easy-busy.chat; script-src 'self' 'unsafe-eval' https://unpkg.com https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat; style-src 'self' 'unsafe-inline' https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://fonts.googleapis.com; font-src 'self' data: https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat; frame-src 'self' https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://www.youtube.com; object-src 'none'; base-uri 'self';"
+      "csp": "default-src 'self' data:; connect-src 'self' ipc: https://ipc.localhost https://cdn.jsdelivr.net https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://easy-busy.com https://*.easy-busy.com wss://easy-busy.cloud wss://*.easy-busy.cloud wss://easy-busy.chat wss://*.easy-busy.chat wss://easy-busy.com wss://*.easy-busy.com; script-src 'self' 'unsafe-eval' https://unpkg.com https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://easy-busy.com https://*.easy-busy.com; style-src 'self' 'unsafe-inline' https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://easy-busy.com https://*.easy-busy.com https://fonts.googleapis.com; font-src 'self' data: https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://easy-busy.com https://*.easy-busy.com https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://easy-busy.com https://*.easy-busy.com; frame-src 'self' https://easy-busy.cloud https://*.easy-busy.cloud https://easy-busy.chat https://*.easy-busy.chat https://easy-busy.com https://*.easy-busy.com https://www.youtube.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self';"
     }
   },
   "bundle": {

@@ -13,6 +13,7 @@ node component/scripts/test-chat-actions-0.7.cjs
 node component/scripts/test-page-0.7.1.cjs
 node component/scripts/test-page-0.8.0.cjs
 node component/scripts/test-page-0.8.1.cjs
+node component/scripts/test-page-0.8.3.cjs
 node tests/frontend-repro.cjs
 ./tests/run-pipe-repro.ps1
 ```
@@ -45,7 +46,7 @@ rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 
 Результат: `component/target/<target>/release/EasyBusyChat.dll`. UI збирається в `component/target/ui_target/<target>/release/EasyBusyUI.exe` та вбудовується в DLL. `-OutputRoot <каталог>` змінює корінь `target`. Скрипт перевіряє PE-архітектуру і незмінність SHA-256 UI.
 
-Для перевірки готової DLL: `./component/scripts/test-dll-smoke.ps1 -Target <target> -Dll <DLL> -ExpectedVersion 0.8.2 [-ExpectedUI <EXE>]`. Smoke виконує 20 циклів LoadLibrary/FreeLibrary, перевіряє методи та їхню арність, `Version` і, за потреби, байти вбудованого UI.
+Для перевірки готової DLL: `./component/scripts/test-dll-smoke.ps1 -Target <target> -Dll <DLL> -ExpectedVersion 0.8.3 [-ExpectedUI <EXE>]`. Smoke виконує 20 циклів LoadLibrary/FreeLibrary, перевіряє методи та їхню арність, `Version` і, за потреби, байти вбудованого UI.
 
 ## DLL для Windows 7 / Windows Server 2008 R2
 

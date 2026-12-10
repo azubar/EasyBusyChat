@@ -2,6 +2,7 @@
 //!
 //! A patch is validated as a whole before it is merged, so a rejected call never leaves
 //! the stored settings half-updated. The keys mirror the props of `renderChatsApp`.
+use easy_busy_chat_ipc_protocol::plugin_csp;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -128,6 +129,13 @@ pub struct WebPluginSettings {
     /// (`localStorage['notifications:soundEnabled']`). Absent = the plugin's choice is kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notification_sound: Option<bool>,
+    /// Page-only setting: the plugin loader script; absent = the URL built into the page.
+    /// Its origin is added to the page CSP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_url: Option<String>,
+    /// Extra CSP host sources of the page (`https://*.example.org`, `wss://host`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csp_sources: Option<Vec<String>>,
 }
 
 impl Default for WebPluginSettings {
@@ -147,6 +155,8 @@ impl Default for WebPluginSettings {
             auth_mode: None,
             unread_changed_debounce_ms: None,
             notification_sound: None,
+            plugin_url: None,
+            csp_sources: None,
         }
     }
 }
@@ -171,6 +181,10 @@ pub struct WebPluginSettingsPatch {
     pub auth_mode: Option<String>,
     pub unread_changed_debounce_ms: Option<u64>,
     pub notification_sound: Option<bool>,
+    /// `Some(None)` (an empty string) returns to the built-in loader URL.
+    pub plugin_url: Option<Option<String>>,
+    /// Replaces the whole list; `Some(None)` (an empty array) removes it.
+    pub csp_sources: Option<Option<Vec<String>>>,
 }
 
 impl WebPluginSettingsPatch {
@@ -232,6 +246,12 @@ impl WebPluginSettings {
             &patch.unread_changed_debounce_ms,
         );
         keep_or_set(&mut next.notification_sound, &patch.notification_sound);
+        if let Some(url) = &patch.plugin_url {
+            next.plugin_url = url.clone();
+        }
+        if let Some(sources) = &patch.csp_sources {
+            next.csp_sources = sources.clone();
+        }
         next
     }
 
@@ -307,6 +327,8 @@ pub fn parse_patch(json: &str) -> Result<WebPluginSettingsPatch, String> {
             "notificationSound" => {
                 patch.notification_sound = Some(boolean(value, "notificationSound")?)
             }
+            "pluginUrl" => patch.plugin_url = Some(plugin_url(value)?),
+            "cspSources" => patch.csp_sources = Some(csp_sources(value)?),
             other => return Err(format!("Unknown settings field: {other}")),
         }
     }
@@ -432,6 +454,51 @@ fn https_url(value: &Value, path: &str) -> Result<String, String> {
         ));
     }
     Ok(url.to_string())
+}
+
+/// `None` for an empty string (the built-in URL). Otherwise an absolute https URL with a
+/// host name, no user info and no port: its origin is added to the page CSP.
+fn plugin_url(value: &Value) -> Result<Option<String>, String> {
+    let url = string(value, "pluginUrl")?.trim();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    if plugin_csp::plugin_url_origin(url).is_none() {
+        return Err(format!(
+            "pluginUrl must be an absolute https:// URL up to {} characters with a host name, without user info, port, spaces or quotes",
+            plugin_csp::MAX_PLUGIN_URL
+        ));
+    }
+    Ok(Some(url.to_string()))
+}
+
+/// Host sources only (`https://host`, `https://*.host`, `wss://host`, `wss://*.host`), stored
+/// normalized and without duplicates; an empty array removes the list.
+fn csp_sources(value: &Value) -> Result<Option<Vec<String>>, String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| "cspSources must be an array of strings".to_string())?;
+    if list.len() > plugin_csp::MAX_CSP_SOURCES {
+        return Err(format!(
+            "cspSources must contain at most {} entries",
+            plugin_csp::MAX_CSP_SOURCES
+        ));
+    }
+    let mut sources = Vec::new();
+    for item in list {
+        let text = item
+            .as_str()
+            .ok_or_else(|| "cspSources must be an array of strings".to_string())?;
+        let source = plugin_csp::csp_source(text.trim()).ok_or_else(|| {
+            format!(
+                "cspSources entry {text:?} must be https://host, https://*.host, wss://host or wss://*.host"
+            )
+        })?;
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+    Ok((!sources.is_empty()).then_some(sources))
 }
 
 fn font_family(value: &Value) -> Result<String, String> {
@@ -565,7 +632,25 @@ mod tests {
             r#"{"accessToken":"secret"}"#,
             r#"{"token":"secret"}"#,
             r#"{"companyId":"company"}"#,
-            r#"{"pluginUrl":"https://evil.example/loader.js"}"#,
+            r#"{"pluginUrl":"http://chats.easy-busy.cloud/plugin/loader.js"}"#,
+            r#"{"pluginUrl":"https://chats.easy-busy.cloud:8443/loader.js"}"#,
+            r#"{"pluginUrl":"https://user@chats.easy-busy.cloud/loader.js"}"#,
+            r#"{"pluginUrl":"https://chats.easy-busy.cloud./loader.js"}"#,
+            r#"{"pluginUrl":"//chats.easy-busy.cloud/loader.js"}"#,
+            r#"{"pluginUrl":"javascript:alert(1)"}"#,
+            r#"{"pluginUrl":null}"#,
+            r#"{"pluginUrl":1}"#,
+            r#"{"pluginUrl":"https://localhost/loader.js"}"#,
+            r#"{"cspSources":"https://*.example.org"}"#,
+            r#"{"cspSources":["*"]}"#,
+            r#"{"cspSources":["https:"]}"#,
+            r#"{"cspSources":["'unsafe-inline'"]}"#,
+            r#"{"cspSources":["https://*.com"]}"#,
+            r#"{"cspSources":["http://example.org"]}"#,
+            r#"{"cspSources":["https://example.org/path"]}"#,
+            r#"{"cspSources":["https://example.org; script-src *"]}"#,
+            r#"{"cspSources":[1]}"#,
+            r#"{"cspSources":null}"#,
             r#"{"callbacks":{}}"#,
             r#"{"script":"alert(1)"}"#,
             r#"{"lang":"ru-RU","unknown":1}"#,
@@ -829,5 +914,65 @@ b"}"#,
         ] {
             assert!(is_color(color), "{color}");
         }
+    }
+
+    #[test]
+    fn plugin_url_accepts_own_domains_and_resets_with_empty_string() {
+        for url in [
+            "https://chats.easy-busy.cloud/plugin/loader.js?v=2",
+            "https://easy-busy.com/plugin/loader.js",
+            "https://beta.plugin.easy-busy.chat/loader.js",
+            "https://CHATS.Easy-Busy.Cloud/loader.js",
+            "https://plugin.example.org/loader.js",
+        ] {
+            let patch = parse_patch(&format!(r#"{{"pluginUrl":"{url}"}}"#)).unwrap();
+            assert_eq!(patch.plugin_url, Some(Some(url.to_string())), "{url}");
+        }
+        let defaults = WebPluginSettings::default();
+        assert!(defaults.to_value().get("pluginUrl").is_none());
+        let custom = defaults.merged(
+            &parse_patch(r#"{"pluginUrl":"https://test.easy-busy.com/loader.js"}"#).unwrap(),
+        );
+        assert_eq!(
+            custom.to_value()["pluginUrl"],
+            "https://test.easy-busy.com/loader.js"
+        );
+        // Other updates keep it; an empty string returns to the built-in URL.
+        let kept = custom.merged(&parse_patch(r#"{"lang":"en-US"}"#).unwrap());
+        assert_eq!(kept.plugin_url, custom.plugin_url);
+        let reset = kept.merged(&parse_patch(r#"{"pluginUrl":""}"#).unwrap());
+        assert_eq!(reset.plugin_url, None);
+        assert!(reset.to_value().get("pluginUrl").is_none());
+    }
+
+    #[test]
+    fn csp_sources_are_normalized_replaced_as_a_whole_and_cleared_by_empty_array() {
+        let patch = parse_patch(
+            r#"{"cspSources":["https://*.Easy-Busy.Cloud","wss://rt.example.org","https://*.easy-busy.cloud"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            patch.csp_sources,
+            Some(Some(vec![
+                "https://*.easy-busy.cloud".to_string(),
+                "wss://rt.example.org".to_string()
+            ]))
+        );
+        let stored = WebPluginSettings::default().merged(&patch);
+        assert_eq!(stored.to_value()["cspSources"][1], "wss://rt.example.org");
+        let replaced =
+            stored.merged(&parse_patch(r#"{"cspSources":["https://a.example.org"]}"#).unwrap());
+        assert_eq!(
+            replaced.csp_sources,
+            Some(vec!["https://a.example.org".to_string()])
+        );
+        let kept = replaced.merged(&parse_patch(r#"{"muted":true}"#).unwrap());
+        assert_eq!(kept.csp_sources, replaced.csp_sources);
+        let cleared = kept.merged(&parse_patch(r#"{"cspSources":[]}"#).unwrap());
+        assert!(cleared.to_value().get("cspSources").is_none());
+        let too_many: Vec<String> = (0..51)
+            .map(|i| format!("\"https://h{i}.example.org\""))
+            .collect();
+        assert!(parse_patch(&format!(r#"{{"cspSources":[{}]}}"#, too_many.join(","))).is_err());
     }
 }

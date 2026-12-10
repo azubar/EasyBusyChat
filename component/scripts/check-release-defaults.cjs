@@ -46,10 +46,12 @@ function allows(directive, url) {
   });
 }
 const OWN = ['easy-busy.chat', 'console.easy-busy.chat', 'a.b.easy-busy.chat',
-  'easy-busy.cloud', 'api.easy-busy.cloud', 'chats.easy-busy.cloud', 'analytics.easy-busy.cloud'];
+  'easy-busy.cloud', 'api.easy-busy.cloud', 'chats.easy-busy.cloud', 'analytics.easy-busy.cloud',
+  'easy-busy.com', 'app.easy-busy.com', 'a.b.easy-busy.com'];
 const FOREIGN = ['https://evil-easy-busy.chat', 'https://easy-busy.chat.evil.example', 'https://easy-busy.cloud.example',
   'http://api.easy-busy.cloud', 'http://easy-busy.chat', 'https://api.easy-busy.cloud:8443', 'https://example.com',
-  'ws://api.easy-busy.cloud', 'wss://example.com', 'https://ipc.localhost.example'];
+  'ws://api.easy-busy.cloud', 'wss://example.com', 'https://ipc.localhost.example',
+  'https://evil-easy-busy.com', 'https://easy-busy.com.evil.example', 'http://easy-busy.com', 'https://easy-busy.co'];
 for (const host of OWN) {
   for (const directive of ['connect-src', 'script-src', 'style-src', 'font-src', 'media-src', 'frame-src'])
     assert.ok(allows(directive, `https://${host}/x`), `${directive} must allow https://${host}`);
@@ -61,9 +63,15 @@ for (const url of FOREIGN)
 assert.ok(allows('connect-src', 'https://ipc.localhost/get_config'));
 assert.ok(allows('frame-src', 'https://www.youtube.com/embed/x'));
 assert.ok(allows('script-src', 'https://unpkg.com/react@18.3.1/umd/react.production.min.js'));
+// Emoji picker data (emoji-mart) is JSON from jsDelivr: fetch only, never scripts.
+assert.ok(allows('connect-src', 'https://cdn.jsdelivr.net/npm/@emoji-mart/data@latest/sets/15/native.json'));
+assert.ok(!allows('script-src', 'https://cdn.jsdelivr.net/npm/x.js'), 'jsDelivr must not serve scripts');
+// The PDF viewer starts pdf.js from a blob: worker; blob: stays out of script-src.
+assert.deepEqual(csp.get('worker-src'), ["'self'", 'blob:']);
+assert.ok(!csp.get('script-src').includes('blob:'), 'script-src must not allow blob:');
 
 // The remote plugin runs in the app origin but gets only the two page commands; no remote URLs.
 const capability = JSON.parse(read('ui/capabilities/default.json'));
 assert.deepEqual(capability.permissions, ['allow-on-webview-message', 'allow-get-config']);
 assert.equal(capability.remote, undefined, 'Remote pages must not get IPC permissions');
-console.log(`PASS: ${config.version} default policy: static CRT, HTTPS, CSP (IPC, easy-busy.chat/.cloud roots and subdomains, foreign origins blocked), DevTools`);
+console.log(`PASS: ${config.version} default policy: static CRT, HTTPS, CSP (IPC, easy-busy.chat/.cloud/.com roots and subdomains, foreign origins blocked), DevTools`);

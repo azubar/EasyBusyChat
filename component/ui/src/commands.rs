@@ -216,8 +216,19 @@ pub fn on_webview_message(app_handle: tauri::AppHandle, payload: String) {
 }
 
 #[command]
-pub fn get_config(state: tauri::State<AppState>) -> Option<ChatConfig> {
-    state.config.lock().unwrap().clone()
+pub fn get_config(state: tauri::State<AppState>) -> Option<Value> {
+    let config = state.config.lock().unwrap().clone()?;
+    let current = easy_busy_chat_ipc_protocol::plugin_csp::page_signature(
+        config.web_plugin_settings.as_ref(),
+    );
+    let loaded = state.loaded_page_signature.lock().unwrap().clone();
+    let mut value = serde_json::to_value(config).ok()?;
+    // The page was served with another CSP or plugin URL (pluginUrl / cspSources changed):
+    // it reloads once instead of loading the plugin under the old policy.
+    if loaded.is_some_and(|loaded| loaded != current) {
+        value["cspReloadRequired"] = Value::Bool(true);
+    }
+    Some(value)
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]

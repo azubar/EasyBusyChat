@@ -320,3 +320,4 @@ mod tests {
     }
 }
 pub mod auth_profile;
+pub mod plugin_csp;

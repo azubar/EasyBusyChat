@@ -36,6 +36,7 @@ jobs:
           node scripts/test-page-0.7.1.cjs
           node scripts/test-page-0.8.0.cjs
           node scripts/test-page-0.8.1.cjs
+          node scripts/test-page-0.8.3.cjs
       - run: python -m unittest discover -s ../tests -p 'test_*.py'
       - run: cargo clippy --workspace --all-targets --locked --target ${{ matrix.target }} -- -D warnings
       - run: cargo test --workspace --locked --target ${{ matrix.target }}

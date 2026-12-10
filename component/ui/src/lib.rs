@@ -1,5 +1,6 @@
 pub mod api_operations;
 pub mod commands;
+pub mod downloads;
 pub mod easybusy_api;
 pub mod ipc;
 #[path = "../../addin/src/logger.rs"]
@@ -52,6 +53,9 @@ pub struct AppState {
     pub refresher: token_refresh::TokenRefresher,
     /// Commands handed to page JavaScript; only their commandResult is accepted from the page.
     pub page_operations: Mutex<ipc::PageOperations>,
+    /// plugin_csp::page_signature the page was last served with (CSP header and plugin URL);
+    /// get_config asks the page to reload when the current settings differ.
+    pub loaded_page_signature: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -71,6 +75,7 @@ impl AppState {
             unread_refresh: Mutex::new(commands::UnreadRefresh::default()),
             refresher: token_refresh::TokenRefresher::default(),
             page_operations: Mutex::new(ipc::PageOperations::default()),
+            loaded_page_signature: Mutex::new(None),
         }
     }
 }
@@ -203,7 +208,8 @@ pub fn run() {
         ])
         .setup(move |app| {
             for config in app.config().app.windows.clone() {
-                profile::build_window(app, &config)?;
+                let window = profile::build_window(app, &config)?;
+                downloads::attach(&window)?;
             }
             let handle = app.handle().clone();
 

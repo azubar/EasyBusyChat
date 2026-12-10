@@ -61,8 +61,12 @@ pub fn build_window<M: tauri::Manager<tauri::Wry>>(
         .data_directory
         .clone()
         .ok_or_else(|| anyhow::anyhow!("Missing isolated WebView2 directory"))?;
+    let app = manager.app_handle().clone();
     Ok(tauri::WebviewWindowBuilder::from_config(manager, config)?
         .data_directory(directory)
+        // The built-in CSP (tauri.conf.json, with Tauri's hashes) plus the sources of the
+        // current pluginUrl / cspSources settings, at every load of the page.
+        .on_web_resource_request(move |_request, response| extend_page_csp(&app, response))
         // Main frame only: the plugin's iframes (CSP frame-src) navigate as before.
         .on_navigation(|url| {
             if is_app_url(url) {
@@ -84,6 +88,43 @@ pub fn build_window<M: tauri::Manager<tauri::Wry>>(
             }
         })
         .build()?)
+}
+
+/// Only HTML responses of the app carry Tauri's CSP header.
+fn extend_page_csp(
+    app: &tauri::AppHandle,
+    response: &mut tauri::http::Response<std::borrow::Cow<'static, [u8]>>,
+) {
+    use easy_busy_chat_ipc_protocol::plugin_csp;
+    use tauri::Manager;
+    let Some(header) = response.headers_mut().get_mut("Content-Security-Policy") else {
+        return;
+    };
+    let Some(state) = app.try_state::<crate::AppState>() else {
+        return;
+    };
+    let settings = state
+        .config
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|config| config.web_plugin_settings.clone());
+    let sources = plugin_csp::extra_sources(settings.as_ref());
+    *state.loaded_page_signature.lock().unwrap() =
+        Some(plugin_csp::page_signature(settings.as_ref()));
+    if sources.is_empty() {
+        return;
+    }
+    let Ok(policy) = header.to_str() else {
+        return;
+    };
+    match tauri::http::HeaderValue::from_str(&plugin_csp::extend_policy(policy, &sources)) {
+        Ok(value) => {
+            *header = value;
+            log::info!("Page CSP extended with {} source(s)", sources.len());
+        }
+        Err(_) => log::warn!("Page CSP not extended: invalid header value"),
+    }
 }
 
 /// The app's own page (frontendDist through the custom protocol; useHttpsScheme on Windows).
