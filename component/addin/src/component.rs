@@ -1003,13 +1003,7 @@ impl EasyBusyChatAddIn {
             );
             return self.last_operation_id.clone();
         }
-        self.enqueue_id(
-            "navigate",
-            WorkerAction::Send {
-                action: "navigate",
-                payload: Some(serde_json::json!({ "hash": hash_or_url })),
-            },
-        )
+        self.enqueue_id("navigate", WorkerAction::Navigate { hash: hash_or_url })
     }
 
     fn post_message_inner(&mut self, json: String) {

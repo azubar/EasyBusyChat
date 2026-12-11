@@ -195,8 +195,12 @@ pub fn on_webview_message(app_handle: tauri::AppHandle, payload: String) {
         };
 
         if let Some(ref server) = *state.pipe_server.lock().unwrap() {
-            if event_type == "commandResult" {
-                // The answer to a host command (checked above): it must not be dropped.
+            if matches!(
+                event_type.as_str(),
+                "commandResult" | "webviewReady" | "reactReady"
+            ) {
+                // The answer to a host command (checked above) and the page readiness the DLL
+                // waits on before navigating: neither may be dropped under queue pressure.
                 server.send_event(event);
             } else {
                 server.send_page_event(event);

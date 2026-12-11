@@ -39,6 +39,10 @@ pub enum WorkerAction {
     /// Sends the stored web plugin settings to a connected UI; without one they wait for Open.
     ApplyWebPluginSettings,
     Open,
+    /// Navigates a connected UI once its page reports reactReady (Navigate / BeginNavigate).
+    Navigate {
+        hash: String,
+    },
     OpenChat {
         account_id: String,
         provider: String,
@@ -564,6 +568,7 @@ impl WorkerRuntime {
                 }
             }
             WorkerAction::Open => self.open_ui(operation_id, shared),
+            WorkerAction::Navigate { hash } => self.navigate(operation_id, shared, hash),
             WorkerAction::OpenChat {
                 account_id,
                 provider,
@@ -945,6 +950,47 @@ impl WorkerRuntime {
         shown
     }
 
+    /// Waits until the page reports reactReady. A page that is loading or reloading (new
+    /// plugin sources, new configuration) clears the flag with webviewReady first.
+    fn wait_for_browser_ready(
+        &self,
+        operation_id: &str,
+        shared: &Arc<SharedState>,
+    ) -> Result<(), OperationResult> {
+        let client = self.pipe_client.as_ref();
+        wait_until_browser_ready(
+            shared,
+            operation_id,
+            || client.is_some_and(|client| client.is_connected()),
+            READY_TIMEOUT,
+        )
+    }
+
+    /// Navigate / BeginNavigate: like OpenChat, never reaches a page before it is ready.
+    fn navigate(
+        &mut self,
+        operation_id: &str,
+        shared: &Arc<SharedState>,
+        hash: String,
+    ) -> OperationResult {
+        if !self
+            .pipe_client
+            .as_ref()
+            .is_some_and(|client| client.is_connected())
+        {
+            return OperationResult::failed("ui_not_connected", "UI pipe is not connected");
+        }
+        if let Err(result) = self.wait_for_browser_ready(operation_id, shared) {
+            return result;
+        }
+        self.send(
+            operation_id,
+            shared,
+            "navigate",
+            Some(serde_json::json!({ "hash": hash })),
+        )
+    }
+
     fn open_chat(
         &mut self,
         operation_id: &str,
@@ -959,27 +1005,8 @@ impl WorkerRuntime {
             return opened;
         }
 
-        let started = Instant::now();
-        while !shared.browser_ready.load(Ordering::Acquire) {
-            if shared.shutdown_requested.load(Ordering::Acquire)
-                || shared.operations.is_cancelled(operation_id)
-            {
-                return OperationResult::cancelled();
-            }
-            if started.elapsed() >= READY_TIMEOUT {
-                return OperationResult::timed_out(
-                    "react_ready_timeout",
-                    "React chat readiness timed out",
-                );
-            }
-            if !self
-                .pipe_client
-                .as_ref()
-                .is_some_and(|client| client.is_connected())
-            {
-                return OperationResult::failed("ui_disconnected", "UI pipe disconnected");
-            }
-            std::thread::sleep(Duration::from_millis(25));
+        if let Err(result) = self.wait_for_browser_ready(operation_id, shared) {
+            return result;
         }
 
         *shared.chat_selection.write() = None;
@@ -1272,6 +1299,37 @@ impl WorkerRuntime {
         *shared.chat_selection.write() = None;
         *shared.readiness.write() = ReadinessSnapshot::default();
     }
+}
+
+/// Polls the page readiness flag; Err carries the operation's final result.
+fn wait_until_browser_ready(
+    shared: &SharedState,
+    operation_id: &str,
+    connected: impl Fn() -> bool,
+    timeout: Duration,
+) -> Result<(), OperationResult> {
+    let started = Instant::now();
+    while !shared.browser_ready.load(Ordering::Acquire) {
+        if shared.shutdown_requested.load(Ordering::Acquire)
+            || shared.operations.is_cancelled(operation_id)
+        {
+            return Err(OperationResult::cancelled());
+        }
+        if started.elapsed() >= timeout {
+            return Err(OperationResult::timed_out(
+                "react_ready_timeout",
+                "React chat readiness timed out",
+            ));
+        }
+        if !connected() {
+            return Err(OperationResult::failed(
+                "ui_disconnected",
+                "UI pipe disconnected",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
 }
 
 fn send_and_wait(
@@ -1633,6 +1691,41 @@ mod tests {
             serde_json::from_str(&shared.operations.status_json(&id)).unwrap();
         assert_eq!(status["state"], "cancelled");
         assert!(shared.events.has_events());
+    }
+
+    #[test]
+    fn navigation_waits_for_react_ready() {
+        let shared = std::sync::Arc::new(SharedState::new());
+        let id = shared.operations.create("navigate", 1);
+        let page = shared.clone();
+        let ready_later = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            page.browser_ready.store(true, Ordering::Release);
+        });
+        let started = std::time::Instant::now();
+        let waited =
+            wait_until_browser_ready(&shared, &id, || true, std::time::Duration::from_secs(5));
+        ready_later.join().unwrap();
+        assert!(waited.is_ok());
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn navigation_wait_times_out_disconnects_and_cancels() {
+        let shared = SharedState::new();
+        let id = shared.operations.create("navigate", 1);
+        let code = |result: Result<(), OperationResult>| result.map(|_| ()).unwrap_err().code;
+        let timeout = std::time::Duration::from_millis(60);
+        assert_eq!(
+            code(wait_until_browser_ready(&shared, &id, || true, timeout)),
+            "react_ready_timeout"
+        );
+        assert_eq!(
+            code(wait_until_browser_ready(&shared, &id, || false, timeout)),
+            "ui_disconnected"
+        );
+        assert!(shared.operations.cancel(&id));
+        assert!(wait_until_browser_ready(&shared, &id, || true, timeout).is_err());
     }
 
     #[test]

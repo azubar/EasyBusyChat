@@ -573,6 +573,10 @@ impl PipeClient {
         }
         if event_name == "webviewReady" {
             webview_ready.store(true, Ordering::Release);
+            // The page is (re)initialising: a reload for new plugin sources or a new
+            // configuration renders the plugin again and reports a fresh reactReady.
+            // Until then navigation must wait instead of reaching a page that is going away.
+            browser_ready.store(false, Ordering::Release);
         }
         if matches!(event_name, "browserReady" | "reactReady") {
             browser_ready.store(true, Ordering::Release);
@@ -724,6 +728,33 @@ mod event_whitelist_tests {
         let selection = RwLock::new(None);
         PipeClient::handle_event_frame(frame.to_string(), &queue, &flag, &flag, &flag, &selection);
         queue.pop()
+    }
+
+    #[test]
+    fn webview_ready_clears_browser_readiness_until_the_next_react_ready() {
+        let queue = EventQueue::new();
+        let push = AtomicBool::new(false);
+        let webview = AtomicBool::new(false);
+        let browser = AtomicBool::new(false);
+        let selection = RwLock::new(None);
+        let frame = |event: &str| {
+            PipeClient::handle_event_frame(
+                format!(r#"{{"event":"{event}","payload":{{}}}}"#),
+                &queue,
+                &push,
+                &webview,
+                &browser,
+                &selection,
+            )
+        };
+        frame("reactReady");
+        assert!(browser.load(std::sync::atomic::Ordering::Acquire));
+        // A reload for new plugin sources (or a new configuration) re-initialises the page.
+        frame("webviewReady");
+        assert!(webview.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!browser.load(std::sync::atomic::Ordering::Acquire));
+        frame("reactReady");
+        assert!(browser.load(std::sync::atomic::Ordering::Acquire));
     }
 
     #[test]
