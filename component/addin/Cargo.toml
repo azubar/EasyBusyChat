@@ -1,6 +1,6 @@
 [package]
 name = "easy_busy_chat_addin"
-version = "0.8.4"
+version = "0.8.6"
 edition = "2021"
 
 [lib]
@@ -26,6 +26,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_IO",
     "Win32_System_Threading",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_Security",
     "Win32_Security_Cryptography",
 ] }

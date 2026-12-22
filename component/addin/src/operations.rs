@@ -231,8 +231,26 @@ impl OperationStore {
     }
 
     pub fn is_cancelled(&self, operation_id: &str) -> bool {
-        self.snapshot(operation_id)
-            .is_none_or(|snapshot| snapshot.state == OperationState::Cancelled)
+        self.state(operation_id)
+            .is_none_or(|state| state == OperationState::Cancelled)
+    }
+
+    /// The state alone: the worker polls it, and a snapshot would clone the whole result.
+    pub fn state(&self, operation_id: &str) -> Option<OperationState> {
+        self.inner
+            .lock()
+            .entries
+            .get(operation_id)
+            .map(|snapshot| snapshot.state)
+    }
+
+    /// Whether an operation of this action waits in the queue behind the running one.
+    pub fn has_queued(&self, action: &str) -> bool {
+        self.inner
+            .lock()
+            .entries
+            .values()
+            .any(|entry| entry.action == action && entry.state == OperationState::Queued)
     }
 
     pub fn snapshot(&self, operation_id: &str) -> Option<OperationSnapshot> {
@@ -500,6 +518,21 @@ mod tests {
             OperationState::Completed
         );
         assert!(!store.finish_cancelled("missing", None));
+    }
+
+    #[test]
+    fn has_queued_sees_only_waiting_operations_of_the_action() {
+        let store = OperationStore::new();
+        assert!(!store.has_queued("close"));
+        let first = store.create("close", 1);
+        assert!(store.has_queued("close"));
+        assert!(!store.has_queued("open"));
+        store.mark_running(&first);
+        assert!(!store.has_queued("close"));
+        let second = store.create("close", 1);
+        assert!(store.has_queued("close"));
+        store.cancel(&second);
+        assert!(!store.has_queued("close"));
     }
 
     #[test]

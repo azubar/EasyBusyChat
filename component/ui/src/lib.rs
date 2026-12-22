@@ -5,6 +5,7 @@ pub mod easybusy_api;
 pub mod ipc;
 #[path = "../../addin/src/logger.rs"]
 pub mod logger;
+pub mod media;
 pub mod profile;
 pub mod token_refresh;
 
@@ -210,6 +211,7 @@ pub fn run() {
             for config in app.config().app.windows.clone() {
                 let window = profile::build_window(app, &config)?;
                 downloads::attach(&window)?;
+                media::attach(&window)?;
             }
             let handle = app.handle().clone();
 

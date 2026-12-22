@@ -3,7 +3,10 @@ param(
     [string]$Target = 'x86_64-pc-windows-msvc',
     [string]$SigningThumbprint,
     [string]$OutputRoot = 'target',
-    [string]$TimestampUrl = 'http://timestamp.digicert.com'
+    [string]$TimestampUrl = 'http://timestamp.digicert.com',
+    # Win7 targets only: also builds EasyBusyChat-WebView2.dll with this WebView2 109 runtime
+    # (folder, .cab or installer .exe; see embed-webview2-runtime.ps1).
+    [string]$WebView2Runtime
 )
 $ErrorActionPreference = 'Stop'
 $buildRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -14,6 +17,10 @@ $win7Toolchain = 'nightly-2026-11-20'
 $isWin7 = $Target -like '*-win7-*'
 $cargoPrefix = @()
 $cargoArgs = @('--locked')
+if ($WebView2Runtime) {
+    if (-not $isWin7) { throw '-WebView2Runtime is only supported for the win7 targets' }
+    $WebView2Runtime = (Resolve-Path -LiteralPath $WebView2Runtime).Path
+}
 $previousExe = $env:EASYBUSYCHAT_UI_EXE
 $previousSkip = $env:EASYBUSYCHAT_SKIP_UI_BUILD
 
@@ -51,6 +58,13 @@ function Assert-Win7Lockfile([string]$Expected, [string]$Actual) {
     }
 }
 
+function Invoke-CodeSigning([string]$Path) {
+    & signtool sign /sha1 $SigningThumbprint /tr $TimestampUrl /td sha256 /fd sha256 $Path
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed: $Path" }
+    & signtool verify /pa $Path
+    if ($LASTEXITCODE -ne 0) { throw "Signature verification failed: $Path" }
+}
+
 function Assert-Win7Imports([string]$Path) {
     # Production win7 binaries must not statically import Windows 8+ APIs.
     & node scripts/check-win7-imports.cjs $Path
@@ -64,6 +78,8 @@ try {
     if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS) {
         throw 'Remove RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS overrides to use the supported static CRT configuration'
     }
+    # Before the long build: a wrong runtime must not be found out at the end.
+    if ($WebView2Runtime) { & (Join-Path $PSScriptRoot 'embed-webview2-runtime.ps1') -Target $Target -Runtime $WebView2Runtime -ValidateOnly }
     if ($isWin7) {
         $components = & rustup component list --installed --toolchain $win7Toolchain
         if ($LASTEXITCODE -ne 0) {
@@ -103,12 +119,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'UI build failed' }
     $uiArtifact = Join-Path $uiTargetRoot "$Target/release/EasyBusyUI.exe"
     if ($isWin7) { Assert-Win7Imports $uiArtifact }
-    if ($SigningThumbprint) {
-        & signtool sign /sha1 $SigningThumbprint /tr $TimestampUrl /td sha256 /fd sha256 $uiArtifact
-        if ($LASTEXITCODE -ne 0) { throw 'UI signing failed' }
-        & signtool verify /pa $uiArtifact
-        if ($LASTEXITCODE -ne 0) { throw 'UI signature verification failed' }
-    }
+    if ($SigningThumbprint) { Invoke-CodeSigning $uiArtifact }
     $uiHash = (Get-FileHash -LiteralPath $uiArtifact -Algorithm SHA256).Hash
     $env:EASYBUSYCHAT_UI_EXE = $uiArtifact
     & cargo @cargoPrefix build @cargoArgs --release --package easy_busy_chat_addin --target $Target --target-dir $artifactRoot
@@ -119,13 +130,18 @@ try {
         Assert-Win7Imports $dllArtifact
         Assert-Win7Lockfile (Join-Path $buildRoot 'Cargo.lock') $win7Lock
     }
-    if ($SigningThumbprint) {
-        & signtool sign /sha1 $SigningThumbprint /tr $TimestampUrl /td sha256 /fd sha256 $dllArtifact
-        if ($LASTEXITCODE -ne 0) { throw 'DLL signing failed' }
-        & signtool verify /pa $dllArtifact
-        if ($LASTEXITCODE -ne 0) { throw 'DLL signature verification failed' }
+    $result = [ordered]@{ DLL = $dllArtifact; EmbeddedUI = $uiArtifact; UISha256 = $uiHash }
+    if ($WebView2Runtime) {
+        # The same code with the runtime appended; made before signing, which must cover it.
+        $webViewDll = Join-Path $artifactRoot "$Target/release/EasyBusyChat-WebView2.dll"
+        $embedded = & (Join-Path $PSScriptRoot 'embed-webview2-runtime.ps1') -Dll $dllArtifact -Target $Target -Runtime $WebView2Runtime -Output $webViewDll
+        if ($SigningThumbprint) { Invoke-CodeSigning $webViewDll }
+        $result.WebView2Dll = $webViewDll
+        $result.WebView2Version = $embedded.Runtime
+        $result.WebView2DllBytes = (Get-Item -LiteralPath $webViewDll).Length
     }
-    [PSCustomObject]@{ DLL = $dllArtifact; EmbeddedUI = $uiArtifact; UISha256 = $uiHash }
+    if ($SigningThumbprint) { Invoke-CodeSigning $dllArtifact }
+    [PSCustomObject]$result
 } finally {
     $env:EASYBUSYCHAT_UI_EXE = $previousExe
     $env:EASYBUSYCHAT_SKIP_UI_BUILD = $previousSkip

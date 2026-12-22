@@ -32,6 +32,14 @@ const BANNED_FUNCTIONS = [
   'InitializeTouchInjection', 'InjectTouchInput',
   // pathcch (Windows 8); every PathCch* name is also matched by prefix below.
   'PathAllocCanonicalize', 'PathAllocCombine', 'PathIsUNCEx',
+  // Other Windows 8 - 11 functions of kernel32, winhttp, bcrypt and ole32.
+  'GetOverlappedResultEx', 'CopyFile2', 'GetFirmwareType', 'IsWow64Process2', 'GetMachineTypeAttributes',
+  'CreatePseudoConsole', 'ResizePseudoConsole', 'ClosePseudoConsole', 'GetTempPath2W', 'VirtualAlloc2', 'MapViewOfFile3',
+  'DiscardVirtualMemory', 'OfferVirtualMemory', 'ReclaimVirtualMemory', 'SetProcessInformation', 'GetProcessInformation',
+  'WinHttpCreateProxyResolver', 'WinHttpGetProxyForUrlEx', 'WinHttpGetProxyResult', 'WinHttpWebSocketCompleteUpgrade',
+  'BCryptHash', 'CoIncrementMTAUsage', 'CoDecrementMTAUsage',
+  // Windows 7 has these only with KB2533623.
+  'SetDefaultDllDirectories', 'AddDllDirectory', 'RemoveDllDirectory',
 ];
 const BANNED_FUNCTION_PREFIXES = ['pathcch'];
 // Libraries that do not exist on Windows 7 at all. (bcryptprimitives.dll does exist there; only
@@ -39,6 +47,9 @@ const BANNED_FUNCTION_PREFIXES = ['pathcch'];
 const BANNED_DLLS = [
   'api-ms-win-core-synch-l1-2-0.dll', 'shcore.dll',
   'api-ms-win-core-winrt-l1-1-0.dll', 'api-ms-win-core-winrt-string-l1-1-0.dll',
+  'combase.dll', 'dcomp.dll', 'coremessaging.dll', 'wincorlib.dll',
+  // Not part of a clean Windows 7: the CRT has to be linked statically.
+  'ucrtbase.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
 ];
 // API sets (api-ms-win-*, ext-ms-win-*) are flagged unless listed here. Kept deliberately short:
 // only l1-1-0 core sets of the Windows 7 SP1 API set schema. The UCRT sets (api-ms-win-crt-*)
@@ -321,7 +332,8 @@ function selfTest() {
         staticImports: [['kernel32.dll', 'GetSystemTimePreciseAsFileTime'], ['api-ms-win-core-synch-l1-2-0.dll', 'WaitOnAddress'],
           ['bcryptprimitives.dll', 'ProcessPrng'], ['advapi32.dll', 'EventSetInformation'],
           ['api-ms-win-core-path-l1-1-0.dll', 'PathCchCombine'], ['api-ms-win-crt-runtime-l1-1-0.dll', '_initterm'],
-          ['kernel32.dll', 'GetCurrentPackageId'], ['user32.dll', 'GetPointerType'], ['kernelbase.dll', 'PathCchAppend']],
+          ['kernel32.dll', 'GetCurrentPackageId'], ['user32.dll', 'GetPointerType'], ['kernelbase.dll', 'PathCchAppend'],
+          ['VCRUNTIME140.dll', 'memcpy'], ['kernel32.dll', 'AddDllDirectory']],
         delayImports: [['user32.dll', 'GetDpiForWindow'], ['ext-ms-win-ntuser-window-l1-1-0.dll', 'GetWindowLongW']],
       }));
       const violations = win7Violations(bad);
@@ -332,12 +344,13 @@ function selfTest() {
         'library missing on Windows 7: api-ms-win-crt-runtime-l1-1-0.dll!_initterm',
         'Windows 8+ function: kernel32.dll!GetCurrentPackageId', 'Windows 8+ function: user32.dll!GetPointerType',
         'Windows 8+ function: kernelbase.dll!PathCchAppend',
+        'library missing on Windows 7: vcruntime140.dll!memcpy', 'Windows 8+ function: kernel32.dll!AddDllDirectory',
         'delay-loaded Windows 8+ function without a failure hook: user32.dll!GetDpiForWindow',
         'delay-loaded import from a library missing on Windows 7: ext-ms-win-ntuser-window-l1-1-0.dll!GetWindowLongW',
         'MajorOperatingSystemVersion 6.2', 'MajorSubsystemVersion 6.2']) {
         assert.ok(violations.some(v => v.includes(expected)), `${kind}: expected violation ${expected} in ${violations.join('; ')}`);
       }
-      assert.equal(violations.length, 13, kind);
+      assert.equal(violations.length, 15, kind);
 
       // Malformed headers are parse errors, not a pass.
       const goodImage = () => buildSyntheticPe({ pe32Plus, legacyDelay, staticImports: [['kernel32.dll', 'CreateFileW']], delayImports: [] });

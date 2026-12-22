@@ -11,7 +11,6 @@ const source = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(m 
 
 const DEFAULTS = { lang: 'uk-UA', muted: false, theme: { colors: {} } };
 const SOUND_KEY = 'notifications:soundEnabled';
-const PREFS_EVENT = 'notifications:prefs-changed';
 const chatWith = (metadata, id = '77') => ({ chat: { id, metadata }, contact: null, provider: 'telegram', accountId: 'account-1' });
 
 async function setup({ settings, storage: initialStorage = {}, throwingStorage = false } = {}) {
@@ -121,10 +120,8 @@ const cases = [
     assert.equal('notificationSound' in h.last(), false);
     assert.equal(h.last().disableBrowserNotifications, false, 'muted is untouched');
   }],
-  ['a change after render writes the key and notifies the plugin, without render or remount', async () => {
+  ['a change after render writes the key without render or remount; the plugin reads it on its next mount', async () => {
     const h = await setup({ settings: { ...DEFAULTS, notificationSound: true } });
-    let prefsEvents = 0;
-    h.window.addEventListener(PREFS_EVENT, () => prefsEvents++);
     const renders = h.renders.length;
     const result = h.window.setWebPluginSettings({ ...DEFAULTS, notificationSound: false });
     assert.equal(result.rendered, true);
@@ -132,8 +129,8 @@ const cases = [
     assert.equal(result.remounted, false);
     assert.equal(h.store.get(SOUND_KEY), 'false');
     assert.equal(h.pluginSoundEnabled(), false);
-    assert.equal(prefsEvents, 1, 'the plugin settings switch re-reads the key');
-    assert.equal(h.renders.length, renders, 'no render needed: the plugin reads the key on each play');
+    assert.equal(result.notificationSoundAppliesOnNextMount, true);
+    assert.equal(h.renders.length, renders, 'a render would not make the plugin read it');
     assert.equal(h.unmounts(), 0);
     h.window.setWebPluginSettings({ ...DEFAULTS, notificationSound: true });
     assert.equal(h.pluginSoundEnabled(), true);

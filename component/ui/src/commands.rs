@@ -89,6 +89,8 @@ pub fn on_webview_message(app_handle: tauri::AppHandle, payload: String) {
             "chat_closed",
             "plugin_load_error",
             "unread_changed",
+            "calls_changed",
+            "microphone_unavailable",
         ];
 
         if INTERNAL_EVENTS.contains(&event_type.as_str()) {
@@ -434,7 +436,7 @@ try{{window.easybusychat.postMessage({{event:'{HOST_DRAFT_APPLIED}',payload:{{op
     )
 }
 
-/// Whitelisted payloads of the 0.7.1 page events; `None` for every other event.
+/// Whitelisted payloads of the page events added since 0.7.1; `None` for every other event.
 pub(crate) fn sanitize_page_event(event: &str, payload: &Value) -> Option<Value> {
     let fields: &[(&str, usize)] = match event {
         "chat_closed" => &[
@@ -448,6 +450,8 @@ pub(crate) fn sanitize_page_event(event: &str, payload: &Value) -> Option<Value>
             ("accountId", MAX_PAGE_ID_CHARS),
             ("chatId", MAX_PAGE_ID_CHARS),
         ],
+        "calls_changed" => &[("provider", 64), ("accountId", MAX_PAGE_ID_CHARS)],
+        "microphone_unavailable" => &[("reason", 64)],
         "plugin_load_error" => &[("stage", 64), ("message", MAX_PLUGIN_ERROR_MESSAGE_CHARS)],
         _ => return None,
     };
@@ -1557,6 +1561,19 @@ mod readiness_contract {
             json!({"reason":"notification","provider":"Telegram","accountId":"a","chatId":"1"}),
             "counts can only come from the host fetch"
         );
+        let calls = super::sanitize_page_event(
+            "calls_changed",
+            &json!({"provider":"Telegram","accountId":"a","name":"caller","generation":2}),
+        );
+        assert_eq!(
+            calls,
+            Some(json!({"provider":"Telegram","accountId":"a","generation":2}))
+        );
+        let microphone = super::sanitize_page_event(
+            "microphone_unavailable",
+            &json!({"reason":"denied","message":"x","timestamp":5}),
+        );
+        assert_eq!(microphone, Some(json!({"reason":"denied","timestamp":5})));
         assert!(super::sanitize_page_event("chatOpened", &json!({})).is_none());
     }
 

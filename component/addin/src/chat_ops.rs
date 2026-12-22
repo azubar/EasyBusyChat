@@ -433,7 +433,9 @@ mod tests {
         ];
         for build in builders {
             assert_eq!(code(build("viber", "a", "1")), "invalid_provider");
-            assert_eq!(code(build("13", "a", "1")), "invalid_provider");
+            assert_eq!(code(build("13", "a", "1")), "ok");
+            assert_eq!(code(build("Signal", "a", "1")), "ok");
+            assert_eq!(code(build("14", "a", "1")), "invalid_provider");
             assert_eq!(code(build("Telegram", "a/b", "1")), "invalid_account_id");
             assert_eq!(code(build("Telegram", "a", "x")), "invalid_chat_selection");
             assert_eq!(code(build("Telegram", "", "1")), "invalid_chat_selection");

@@ -28,6 +28,41 @@
             // The plugin's console output stays in DevTools only: it is not forwarded to the
             // UI process (it may contain chat text or a token in a WebSocket URL).
 
+            // ── Chromium 109 (the last WebView2 for Windows 7 / Server 2008 R2) ───
+            // pdf.js in the plugin (PDF preview) needs these three. Its worker has its own global
+            // scope, so its script, which the plugin wraps in a blob, gets the same prefix.
+            (function () {
+                function install(scope) {
+                    var P = scope.Promise, U = scope.URL, B = scope.ArrayBuffer.prototype;
+                    if (!P.withResolvers) P.withResolvers = function () {
+                        var r = {};
+                        r.promise = new this(function (resolve, reject) { r.resolve = resolve; r.reject = reject; });
+                        return r;
+                    };
+                    if (!U.parse) U.parse = function (url, base) {
+                        try { return base === undefined ? new U(url) : new U(url, base); } catch (e) { return null; }
+                    };
+                    // A copy that does not detach the source: pdf.js drops the source anyway.
+                    if (!B.transferToFixedLength) B.transferToFixedLength = function (length) {
+                        var size = length === undefined ? this.byteLength : length;
+                        var copy = new scope.ArrayBuffer(size);
+                        new scope.Uint8Array(copy).set(new scope.Uint8Array(this, 0, Math.min(size, this.byteLength)));
+                        return copy;
+                    };
+                }
+                if (typeof ArrayBuffer === 'undefined' || typeof Blob === 'undefined') return;
+                if (Promise.withResolvers && URL.parse && ArrayBuffer.prototype.transferToFixedLength) return;
+                install(window);
+                var createObjectURL = URL.createObjectURL;
+                var prefix = '(' + install + ')(self);\n';
+                URL.createObjectURL = function (source) {
+                    if (source instanceof Blob && source.type === 'text/javascript') {
+                        source = new Blob([prefix, source], { type: source.type });
+                    }
+                    return createObjectURL.call(URL, source);
+                };
+            })();
+
             // ── Polyfill for window.chrome.webview ───────────────────────────────
             var _listeners = [];
 
@@ -602,8 +637,26 @@
             // so a settings mismatch can never loop.
             var settingsReloadKey = 'easybusy:settingsReloads';
             var pluginSourcesReloadPending = false;
+            // A reload would cut a call, so it waits for the end of it, but not forever (the plugin
+            // keeps a call window open for a recording, too).
+            var deferredReloadTimer = null;
+            var maxReloadDeferMs = 2 * 60 * 60 * 1000;
+            function deferReload(reason) {
+                var deadline = Date.now() + maxReloadDeferMs;
+                deferredReloadTimer = setInterval(function () {
+                    if (callInProgress() && Date.now() < deadline) return;
+                    clearInterval(deferredReloadTimer);
+                    deferredReloadTimer = null;
+                    reloadNow(reason);
+                }, 1000);
+            }
             function reloadForPluginSources(reason) {
-                if (pluginSourcesReloadPending) return true;
+                if (pluginSourcesReloadPending || deferredReloadTimer !== null) return true;
+                if (!callInProgress()) return reloadNow(reason);
+                deferReload(reason);
+                return true;
+            }
+            function reloadNow(reason) {
                 var now = Date.now();
                 var recent = [];
                 try { recent = JSON.parse(window.sessionStorage.getItem(settingsReloadKey) || '[]'); } catch (e) { recent = []; }
@@ -621,26 +674,26 @@
             }
 
             // ── Notification sound (notificationSound) ───────────────────────────
-            // Not a plugin prop: the plugin keeps its sound switch in localStorage and reads it
-            // (isNotificationSoundEnabled) each time a notification would play a sound, so a write
-            // takes effect at once, without a render. The plugin's own event makes its settings
-            // switch re-read the key. Never throws: a blocked localStorage leaves the plugin's choice.
+            // Not a plugin prop: the plugin keeps the switch in localStorage and reads it when it is
+            // mounted (navigation-settings; older versions: notifications:soundEnabled), so a write
+            // applies from the next mount. Never throws: a blocked localStorage leaves the plugin's choice.
+            var pluginSettingsStorageKey = 'navigation-settings';
             var notificationSoundStorageKey = 'notifications:soundEnabled';
-            var notificationPrefsChangedEvent = 'notifications:prefs-changed';
             function applyNotificationSound(enabled) {
                 try {
                     var storage = window.localStorage;
                     if (!storage || typeof storage.setItem !== 'function') return false;
                     storage.setItem(notificationSoundStorageKey, enabled ? 'true' : 'false');
+                    var settings = null;
+                    try { settings = JSON.parse(storage.getItem(pluginSettingsStorageKey)); } catch (e) { /* replaced */ }
+                    settings = isPlainObject(settings) ? settings : {};
+                    settings.notifications = Object.assign({}, isPlainObject(settings.notifications) ? settings.notifications : null,
+                        { messageSound: enabled });
+                    storage.setItem(pluginSettingsStorageKey, JSON.stringify(settings));
                 } catch (e) {
                     console.warn('localStorage unavailable');
                     return false;
                 }
-                try {
-                    if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
-                        window.dispatchEvent(new Event(notificationPrefsChangedEvent));
-                    }
-                } catch (e) { /* the switch catches up on its next mount */ }
                 return true;
             }
 
@@ -713,6 +766,7 @@
                 result = Object.assign({ rendered: true, changed: changed, remounted: false }, result);
                 // A live root never switches authMode; it applies on the next mount.
                 if (pluginAuthModeFor(chatSettings.authMode) !== mountedAuthMode) result.authModeAppliesOnNextMount = true;
+                if (soundChanged) result.notificationSoundAppliesOnNextMount = true;
                 return result;
             };
 
@@ -819,6 +873,49 @@
             }
             installAuthErrorWatch();
 
+            // ── Voice calls ──────────────────────────────────────────────────────
+            // The plugin calls through WebRTC and has no callback for it. Unmounting it or reloading
+            // the page cuts a call, so both ask callInProgress() first. An open microphone is a call
+            // being set up or running; the plugin's call window (or its folded bar) also covers a
+            // ringing one. When nothing of this is found, everything works as without calls.
+            var microphoneRequests = 0;
+            var microphoneTracks = [];
+            var callElements = '[data-testid="call-window-handle"], [data-testid="personal-call-bar"]';
+            var openDialogs = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+            function hasElement(selector) {
+                try { return document.querySelectorAll(selector).length > 0; } catch (e) { return false; }
+            }
+            function callInProgress() {
+                microphoneTracks = microphoneTracks.filter(function (track) { return track.readyState === 'live'; });
+                return microphoneRequests > 0 || microphoneTracks.length > 0 || hasElement(callElements);
+            }
+            function reportMicrophoneError(error) {
+                var name = error && error.name;
+                window.easybusychat.postMessage({ event: 'microphone_unavailable', payload: {
+                    reason: name === 'NotAllowedError' ? 'denied' : name === 'NotFoundError' ? 'not_found' : 'failed',
+                    generation: chatSettings.generation, timestamp: Date.now(),
+                } });
+            }
+            // Observes only: the plugin always gets the original promise.
+            (function installMicrophoneWatch() {
+                var devices = typeof navigator === 'undefined' ? null : navigator.mediaDevices;
+                if (!devices || typeof devices.getUserMedia !== 'function') return;
+                var getUserMedia = devices.getUserMedia;
+                devices.getUserMedia = function (constraints) {
+                    var request = getUserMedia.apply(devices, arguments);
+                    if (!constraints || !constraints.audio) return request;
+                    microphoneRequests++;
+                    request.then(function (stream) {
+                        microphoneRequests--;
+                        microphoneTracks = microphoneTracks.concat(stream.getAudioTracks());
+                    }, function (error) {
+                        microphoneRequests--;
+                        reportMicrophoneError(error);
+                    });
+                    return request;
+                };
+            })();
+
             window.showHtmlNotification = function (title, text) {
                 if (chatSettings.muted) {
                     console.log("Notification muted, skipping popup");
@@ -845,15 +942,23 @@
                 for (var i = 0; i < arguments.length; i++) if (arguments[i] !== null && arguments[i] !== undefined) return arguments[i];
                 return null;
             }
+            // onNotification also gets the connection's service events; they change no unread count.
+            var serviceNotifications = { personal_call: true, authqr: true, authready: true, authstopped: true,
+                telegramCode: true, telegramPassword: true, 'chat-analysis': true };
             var chatCallbacks = {
                 onNotification: async function (message) {
                     message = message || {};
                     var chat = message.chat || {};
                     var from = message.from || {};
                     var body = message.body || {};
-                    var provider = message.source || chat.provider || null;
+                    var provider = message.source || chat.provider || message.provider || null;
                     var accountId = message.accountId || chat.accountId || null;
                     var chatId = chat.id || null;
+                    if (hasOwn(message, 'authQrUrl')) {
+                        // An account login secret, for the plugin's own dialog only.
+                        message = Object.assign({}, message);
+                        delete message.authQrUrl;
+                    }
 
                     window.easybusychat.postMessage({
                         event: 'notification',
@@ -867,6 +972,12 @@
                     });
                     // No page popup here: the plugin shows its own browser notification
                     // (disableBrowserNotifications), so one message gives one popup.
+                    if (message.eventName === 'personal_call') {
+                        // Only "the calls of this account changed": no direction, state or caller.
+                        window.easybusychat.postMessage({ event: 'calls_changed', payload: { provider: scalarId(provider),
+                            accountId: scalarId(accountId), generation: chatSettings.generation, timestamp: Date.now() } });
+                    }
+                    if (hasOwn(serviceNotifications, message.eventName)) return;
                     scheduleUnreadChanged('notification', { provider: scalarId(provider), accountId: scalarId(accountId), chatId: scalarId(chatId) });
                 },
 
@@ -1022,9 +1133,13 @@
             // The focused input is blurred first, so the plugin saves its draft as on a chat switch.
             function refreshOpenChat() {
                 if (!chatAppRendered || !lastRenderSelection || !openChatSelection || pluginApiVersion() === null) return false;
+                // Escape would close (a call window: fold or cancel) an open dialog instead of the
+                // chat; the next opened chat gets the new list then.
+                var closeFirst = chatSettings.pluginOptions.view !== 'conversation';
+                if (closeFirst && (callInProgress() || hasElement(openDialogs))) return false;
                 var selection = openChatSelection;
                 beginSilentReopen(selection);
-                if (chatSettings.pluginOptions.view !== 'conversation') closeActiveChatInPlugin();
+                if (closeFirst) closeActiveChatInPlugin();
                 renderPlugin(reselectionFor(selection));
                 return true;
             }
@@ -1050,6 +1165,8 @@
                 var container = document.getElementById('chat_container');
                 var input = container && container.querySelector ? container.querySelector('textarea[data-testid="message-input"]') : null;
                 if (!input) return 'not_open';
+                // While a sent message is being edited, the input holds that message.
+                if (container.querySelector('[data-testid="message-save-edit"]')) return 'not_open';
                 var proto = window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype;
                 var descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
                 if (descriptor && descriptor.set) descriptor.set.call(input, draft.text);
@@ -1106,7 +1223,7 @@
                 return text.length > 500 ? text.slice(0, 500) : text;
             }
             function reportPluginLoadError(stage, message) {
-                if (loadErrorReportedFor === loadAttempt) return;
+                if (loadErrorReportedFor === loadAttempt || quietLoadRetry) return;
                 loadErrorReportedFor = loadAttempt;
                 try {
                     window.easybusychat.postMessage({ event: 'plugin_load_error', stage: stage,
@@ -1118,6 +1235,25 @@
                 error.stage = stage;
                 error.detail = detail === undefined ? userMessage : detail;
                 return error;
+            }
+
+            // A failed loader (no network at start, a CDN outage) never recovers by itself: its promise
+            // stays rejected. It is loaded again after 5, 10, 20, 40, then every 60 s; only the first
+            // failure is reported to 1C.
+            var loadRetryTimer = null;
+            var loadRetryDelay = 5000;
+            var quietLoadRetry = false;
+            function scheduleLoadRetry() {
+                var script = document.getElementById('easybusy-loader-script');
+                if (script && script.remove) script.remove();
+                if (loadRetryTimer !== null) return;
+                loadRetryTimer = setTimeout(function () {
+                    loadRetryTimer = null;
+                    if (chatAppRendered || configLoading) return;
+                    quietLoadRetry = true;
+                    loadConfigAndInit().catch(function () {});
+                }, loadRetryDelay);
+                loadRetryDelay = Math.min(60000, loadRetryDelay * 2);
             }
 
             // Resolves when renderChatsApp exists: window.chatsPluginReady (loader) when present,
@@ -1157,26 +1293,52 @@
 
             var initialization = null;
             var configLoading = null;
-            function initializeChat() {
+            var mountedCompanyId = null;
+            // During a call the mounted plugin stays and only gets new props (another company
+            // always needs a new mount). authMode applies on the next mount anyway.
+            function mustKeepMounted() {
+                return chatAppRendered && !!lastRenderSelection && pluginApiVersion() !== null &&
+                    mountedCompanyId === chatSettings.companyId && callInProgress();
+            }
+            // navigated: 1C selected the chat in location.hash; otherwise the user's chat stays.
+            function updateMounted(navigated) {
+                if (!navigated) { renderPlugin(lastRenderSelection); return; }
+                var params = getHashParams();
+                var target = { provider: scalarId(params.selectedProvider), accountId: scalarId(params.selectedAccountId), chatId: scalarId(params.selectedChatId) };
+                if (openChatSelection && selectionKey(openChatSelection) === selectionKey(target)) {
+                    // Already open: the plugin would not report it again.
+                    postHostEvent('chatOpened', withChatMetadata(openChatSelection, lastOpenedMetadata));
+                    return;
+                }
+                renderPlugin(reselectionFor(target));
+            }
+            function initializeChat(navigated) {
                 if (initialization) return initialization;
                 loadAttempt++;
                 initialization = waitForPlugin().then(function () {
                     try {
-                        if (chatAppRendered && window.unmountChatsApp) window.unmountChatsApp('chat_container');
-                        chatAppRendered = false;
-                        // The unmount closed the chat view; an older plugin without onCloseChat is covered here.
-                        finishPendingReopen();
-                        if (openChatSelection) { var closed = openChatSelection; openChatSelection = null; postChatClosed(closed); }
-                        lastOpenedSelection = null;
-                        lastOpenedMetadata = null;
-                        mountedAuthMode = pluginAuthModeFor(chatSettings.authMode);
-                        if (mountedAuthMode === 'legacy-storage') writeLegacyToken(chatSettings.accessToken);
-                        else removeStaleToken();
-                        renderPlugin(getHashParams());
+                        if (mustKeepMounted()) {
+                            updateMounted(navigated);
+                        } else {
+                            if (chatAppRendered && window.unmountChatsApp) window.unmountChatsApp('chat_container');
+                            chatAppRendered = false;
+                            // The unmount closed the chat view; an older plugin without onCloseChat is covered here.
+                            finishPendingReopen();
+                            if (openChatSelection) { var closed = openChatSelection; openChatSelection = null; postChatClosed(closed); }
+                            lastOpenedSelection = null;
+                            lastOpenedMetadata = null;
+                            mountedAuthMode = pluginAuthModeFor(chatSettings.authMode);
+                            if (mountedAuthMode === 'legacy-storage') writeLegacyToken(chatSettings.accessToken);
+                            else removeStaleToken();
+                            mountedCompanyId = chatSettings.companyId;
+                            renderPlugin(getHashParams());
+                        }
                     } catch (error) {
                         throw pluginLoadError('render', error && error.message ? error.message : 'Не вдалося відкрити чат');
                     }
                     chatAppRendered = true;
+                    quietLoadRetry = false;
+                    loadRetryDelay = 5000;
                     hideMessage();
                     postHostEvent('reactReady', { companyId: chatSettings.companyId, hash: window.location.hash });
                     postHostEvent('navigationCompleted', { hash: window.location.hash, companyId: chatSettings.companyId });
@@ -1184,7 +1346,8 @@
                 }).catch(function (error) {
                     reportPluginLoadError(error.stage || 'render', error.detail !== undefined ? error.detail : error.message);
                     showMessage(error.message || 'Не вдалося відкрити чат');
-                    postHostEvent('error', { code: 'chat_initialization_failed' });
+                    if (!quietLoadRetry) postHostEvent('error', { code: 'chat_initialization_failed' });
+                    if (error.stage === 'loader') scheduleLoadRetry();
                     throw error;
                 }).finally(function () { initialization = null; });
                 return initialization;
@@ -1196,7 +1359,8 @@
                 configLoading = window.__TAURI__.core.invoke('get_config').then(function (config) {
                     if (!config) return false;
                     // Served with other pluginUrl / cspSources than the current ones.
-                    if (config.cspReloadRequired && reloadForPluginSources('config')) return false;
+                    // A reload deferred by a call leaves the page as it is: it goes on without one.
+                    if (config.cspReloadRequired && reloadForPluginSources('config') && deferredReloadTimer === null) return false;
                     if (chatSettings.generation !== Number(config.generation || 1) || chatSettings.companyId !== config.companyId) {
                         cancelPendingActions('Конфігурацію чату змінено');
                     }
@@ -1217,12 +1381,14 @@
                         var deadline = setTimeout(function () {
                             script.onload = null; script.onerror = null; if (script.remove) script.remove();
                             reportPluginLoadError('timeout', 'Loader script was not loaded within 30 seconds');
+                            scheduleLoadRetry();
                             reject(new Error('Перевищено час завантаження плагіну'));
                         }, 30000);
                         script.onload = function () { clearTimeout(deadline); initializeChat().then(resolve, reject); };
                         script.onerror = function () {
                             clearTimeout(deadline); if (script.remove) script.remove();
                             reportPluginLoadError('loader', 'Loader script failed to load');
+                            scheduleLoadRetry();
                             reject(new Error('Помилка завантаження плагіну чату'));
                         };
                         document.head.appendChild(script);
@@ -1233,6 +1399,7 @@
             }
 
             window.onConfigReady = function () {
+                quietLoadRetry = false;
                 postHostEvent('webviewReady', {
                     configReady: false,
                     source: 'onConfigReady',
@@ -1241,6 +1408,25 @@
                 // Fetch again after that request settles instead of losing this signal.
                 return configLoading ? configLoading.catch(function () {}).then(loadConfigAndInit) : loadConfigAndInit();
             };
+
+            // Providers of the web plugin. It ignores the selection of any other one (TikTok, 12)
+            // without an error, so such a navigation fails here unless the chat does open: a plugin
+            // that learns the provider works without a change of this list.
+            var pluginProviderPattern = /^(0*([1-9]|1[013])|telegrambot|instagram|telegram|facebook|viberbot|whatsapp|webchat|echatviber|whatsapppersonal|viberbusiness|viberpersonal|signal)$/i;
+            var unknownProviderWaitMs = 10000;
+            function requireChatOpened(target) {
+                return new Promise(function (resolve, reject) {
+                    var elapsed = 0;
+                    var interval = setInterval(function () {
+                        elapsed += 100;
+                        var opened = openChatSelection && selectionKey(openChatSelection) === selectionKey(target);
+                        if (!opened && elapsed < unknownProviderWaitMs) return;
+                        clearInterval(interval);
+                        if (opened) resolve(true);
+                        else reject(new Error('Вебплагін чатів не підтримує провайдера ' + target.provider + ': чат не відкрито'));
+                    }, 100);
+                });
+            }
 
             window.hostNavigating = false;
             window.navigateChat = function (hash) {
@@ -1263,7 +1449,10 @@
                 cancelPendingActions('Чат змінено');
                 window.location.hash = normalized;
                 // Host navigation is explicit; internal React hash changes need no remount.
-                return initializeChat();
+                var navigation = initializeChat(true);
+                var target = { provider: params.get('provider'), accountId: params.get('accountid') || params.get('companyid'), chatId: params.get('chatid') };
+                if (!target.provider || pluginProviderPattern.test(target.provider)) return navigation;
+                return navigation.then(function () { return requireChatOpened(target); });
             };
 
             // Initial load attempt.

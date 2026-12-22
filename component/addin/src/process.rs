@@ -61,18 +61,23 @@ impl Drop for UiProcess {
     }
 }
 
-/// Launch EasyBusyUI.exe as a child process.
+/// Launch EasyBusyUI.exe as a child process. `webview_runtime` is the folder of the embedded
+/// WebView2 runtime; without it the UI inherits the settings of the host and the system.
 pub fn launch_ui(
     exe_path: &str,
     pipe_name: &str,
     profile: &easy_busy_chat_ipc_protocol::auth_profile::AuthProfile,
     log_path: Option<&std::path::Path>,
+    webview_runtime: Option<&std::path::Path>,
 ) -> anyhow::Result<UiProcess> {
     let mut cmd = Command::new(exe_path);
     cmd.arg("--pipe-name").arg(pipe_name).arg("--hidden");
     cmd.arg("--profile-key").arg(profile.key());
     // An inherited WebView2 override must not collapse isolated profiles.
     cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER");
+    if let Some(folder) = webview_runtime {
+        cmd.env(crate::extractor::FOLDER_VARIABLE, folder);
+    }
 
     cmd.env_remove("EASYBUSYCHAT_UI_LOG_FILE");
     if let Some(log_path) = log_path {

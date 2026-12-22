@@ -97,9 +97,13 @@ fn extend_page_csp(
 ) {
     use easy_busy_chat_ipc_protocol::plugin_csp;
     use tauri::Manager;
-    let Some(header) = response.headers_mut().get_mut("Content-Security-Policy") else {
+    if !response.headers().contains_key("Content-Security-Policy") {
         return;
-    };
+    }
+    response.headers_mut().insert(
+        "Permissions-Policy",
+        tauri::http::HeaderValue::from_static(crate::media::PERMISSIONS_POLICY),
+    );
     let Some(state) = app.try_state::<crate::AppState>() else {
         return;
     };
@@ -115,6 +119,9 @@ fn extend_page_csp(
     if sources.is_empty() {
         return;
     }
+    let Some(header) = response.headers_mut().get_mut("Content-Security-Policy") else {
+        return;
+    };
     let Ok(policy) = header.to_str() else {
         return;
     };

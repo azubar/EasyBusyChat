@@ -7,7 +7,7 @@ use crate::token_refresh::{
 };
 use crate::web_plugin_settings::{parse_patch, WebPluginSettingsPatch};
 use crate::webhook::{WebhookError, WebhookMethod, WebhookRequest};
-use crate::worker::{RuntimeConfig, SharedState, WorkerAction, WorkerHandle};
+use crate::worker::{EnqueueError, RuntimeConfig, SharedState, WorkerAction, WorkerHandle};
 use native_api_1c::native_api_1c_core::ffi::connection::Connection;
 use native_api_1c::native_api_1c_macro::AddIn;
 use std::sync::atomic::Ordering;
@@ -22,22 +22,9 @@ const MAX_NOTIFICATION_PAYLOAD: usize = 64 * 1024;
 const MAX_OPEN_CHAT_ACCOUNT_ID: usize = 100;
 const MAX_OPEN_CHAT_CHAT_ID: usize = 256;
 
-fn url_encode(input: &str) -> String {
-    let mut encoded = String::new();
-    for byte in input.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char);
-            }
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    encoded
-}
-
 /// Provider names as the chat service and its web plugin know them (ChatProviderSource);
 /// the index is the numeric enum value.
-const PROVIDERS: [&str; 13] = [
+const PROVIDERS: [&str; 14] = [
     "",
     "TelegramBot",
     "Instagram",
@@ -52,6 +39,7 @@ const PROVIDERS: [&str; 13] = [
     "ViberPersonal",
     // 0.8.0. TikTok contacts are usernames (pass "@name" for an all-digit username).
     "TikTok",
+    "Signal",
 ];
 
 /// Accepts any letter case or the numeric enum value and returns the canonical name, so the
@@ -894,6 +882,10 @@ impl EasyBusyChatAddIn {
             std::process::id(),
             self.instance_id
         );
+        // A new Init is a new authentication context: SetRefreshToken must follow it. The lock
+        // keeps the worker from starting the new UI with the credentials of the old one.
+        let shared = self.shared.clone();
+        let mut credentials = shared.refresh_credentials.write();
         let accepted = self.enqueue(
             "configure",
             WorkerAction::Configure(RuntimeConfig {
@@ -907,8 +899,7 @@ impl EasyBusyChatAddIn {
         );
         self.initialized = accepted;
         if accepted {
-            // A new Init is a new authentication context: SetRefreshToken must follow it.
-            *self.shared.refresh_credentials.write() = None;
+            *credentials = None;
         }
         Ok(accepted)
     }
@@ -1018,32 +1009,14 @@ impl EasyBusyChatAddIn {
                 return self.last_operation_id.clone();
             }
         };
-        // Replies to chat actions must not wait behind a long open/resolve operation.
-        let fast = self
-            .worker
-            .as_ref()
-            .and_then(|worker| worker.enqueue_reply(payload.clone()));
-        if let Some(outcome) = fast {
-            match outcome {
-                Ok(operation_id) => {
-                    self.last_operation_id = operation_id;
-                    self.last_error.clear();
-                }
-                Err(error) => {
-                    self.last_operation_id = error.operation_id;
-                    self.last_error = error.code.to_string();
-                }
-            }
-            self.refresh_legacy_snapshot();
+        let Some(worker) = self.worker.as_ref() else {
+            self.reject_worker_stopped("postMessage");
             return self.last_operation_id.clone();
-        }
-        self.enqueue_id(
-            "postMessage",
-            WorkerAction::Send {
-                action: "postMessage",
-                payload: Some(payload),
-            },
-        )
+        };
+        // Replies to chat actions must not wait behind a long open/resolve operation.
+        let queued = worker.enqueue_post_message(payload);
+        self.accept_queued(queued);
+        self.last_operation_id.clone()
     }
 
     fn execute_script_inner(&mut self, script: String) {
@@ -1212,19 +1185,12 @@ impl EasyBusyChatAddIn {
             );
             return self.last_operation_id.clone();
         };
-        let hash = format!(
-            "#provider={}&accountid={}&chatid={}",
-            url_encode(&provider),
-            url_encode(&account_id),
-            url_encode(&chat_id),
-        );
         self.enqueue_id(
             "openChat",
             WorkerAction::OpenChat {
                 account_id,
                 provider,
                 chat_id,
-                hash,
             },
         )
     }
@@ -1767,9 +1733,14 @@ impl EasyBusyChatAddIn {
                 return Ok(self.reject_local(SET_REFRESH_TOKEN_ACTION, error.code, error.message));
             }
         };
-        *self.shared.refresh_credentials.write() = credentials;
-        self.shared.events.discard_captured_refresh_token();
-        Ok(self.enqueue(SET_REFRESH_TOKEN_ACTION, WorkerAction::SyncRefreshToken))
+        // Committed only if the command was accepted, like the web plugin settings.
+        let shared = self.shared.clone();
+        let mut stored = shared.refresh_credentials.write();
+        let accepted = self.enqueue(SET_REFRESH_TOKEN_ACTION, WorkerAction::SyncRefreshToken);
+        if accepted {
+            *stored = credentials;
+        }
+        Ok(accepted)
     }
 
     fn refresh_access_token_inner(&mut self) -> Result<bool, ()> {
@@ -1819,26 +1790,25 @@ impl EasyBusyChatAddIn {
 
     fn enqueue(&mut self, action_name: &str, action: WorkerAction) -> bool {
         let Some(worker) = self.worker.as_ref() else {
-            return self.reject_local(
-                action_name,
-                "worker_stopped",
-                "Command worker is not running",
-            );
+            return self.reject_worker_stopped(action_name);
         };
-        match worker.enqueue(action_name, action) {
-            Ok(operation_id) => {
-                self.last_operation_id = operation_id;
-                self.last_error.clear();
-                self.refresh_legacy_snapshot();
-                true
-            }
-            Err(error) => {
-                self.last_operation_id = error.operation_id;
-                self.last_error = error.code.to_string();
-                self.refresh_legacy_snapshot();
-                false
-            }
-        }
+        let queued = worker.enqueue(action_name, action);
+        self.accept_queued(queued)
+    }
+
+    fn reject_worker_stopped(&mut self, action_name: &str) -> bool {
+        self.reject_local(
+            action_name,
+            "worker_stopped",
+            "Command worker is not running",
+        )
+    }
+
+    fn accept_queued(&mut self, queued: Result<String, EnqueueError>) -> bool {
+        let accepted = queued.is_ok();
+        self.last_operation_id = queued.unwrap_or_else(|error| error.operation_id);
+        self.refresh_legacy_snapshot();
+        accepted
     }
 
     fn reject_local(&mut self, action: &str, code: &str, message: &str) -> bool {
@@ -1857,10 +1827,10 @@ impl EasyBusyChatAddIn {
     fn operation_was_queued(&self, operation_id: &str) -> bool {
         self.shared
             .operations
-            .snapshot(operation_id)
-            .is_some_and(|snapshot| {
+            .state(operation_id)
+            .is_some_and(|state| {
                 matches!(
-                    snapshot.state,
+                    state,
                     crate::operations::OperationState::Queued
                         | crate::operations::OperationState::Running
                         | crate::operations::OperationState::Completed
@@ -1921,6 +1891,9 @@ mod tests {
         );
         assert_eq!(super::canonical_provider(" TELEGRAM "), Some("Telegram"));
         assert_eq!(super::canonical_provider("11"), Some("ViberPersonal"));
+        assert_eq!(super::canonical_provider("signal"), Some("Signal"));
+        assert_eq!(super::canonical_provider("13"), Some("Signal"));
+        assert_eq!(super::canonical_provider("14"), None);
         assert_eq!(super::canonical_provider("0"), None);
         assert_eq!(super::canonical_provider("viber"), None);
     }
@@ -2745,10 +2718,25 @@ mod tests {
     }
 
     #[test]
+    fn signal_open_and_draft_accept_name_and_id() {
+        let mut component = initialized_component();
+        for provider in ["Signal", "signal", "13"] {
+            assert!(component
+                .open_chat_inner("acc".into(), provider.into(), "42".into())
+                .unwrap());
+            assert!(component
+                .set_draft_inner(provider.into(), "acc".into(), "42".into(), "x".into())
+                .unwrap());
+        }
+    }
+
+    #[test]
     fn tiktok_is_provider_twelve() {
         assert_eq!(super::canonical_provider("12"), Some("TikTok"));
         assert_eq!(super::canonical_provider("tiktok"), Some("TikTok"));
-        assert_eq!(super::canonical_provider("13"), None);
+        assert_eq!(super::canonical_provider("13"), Some("Signal"));
+        assert_eq!(super::canonical_provider(" signal "), Some("Signal"));
+        assert_eq!(super::canonical_provider("14"), None);
         let mut component = initialized_component();
         assert!(component
             .ensure_contact_inner(

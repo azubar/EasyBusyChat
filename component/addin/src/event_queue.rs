@@ -1,4 +1,4 @@
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// Pull-queue bound while push mode is on: 1C gets events through ExternalEvent, so
 /// GetLastEvent only needs the most recent ones and evictions are not losses.
 const PUSH_MODE_PULL_CAPACITY: usize = 100;
+/// Bounds the refresh tokens kept between two worker commands.
+const MAX_CAPTURED_REFRESH_TOKENS: usize = 16;
 
 /// Thread-safe event queue.
 /// Populated by the Named Pipe reader thread.
@@ -16,6 +18,7 @@ pub struct EventQueue {
     dropped: AtomicU64,
     command_results: Mutex<CommandResults>,
     push_queue: Mutex<VecDeque<PushEvent>>,
+    push_ready: Condvar,
     push_enabled: AtomicBool,
     /// Tokens of the latest `token_refreshed` event, applied by the command worker to the
     /// stored configuration (so a later UI start uses them). Never logged.
@@ -26,7 +29,8 @@ pub struct EventQueue {
 #[derive(Clone)]
 pub struct CapturedTokens {
     pub access_token: String,
-    pub refresh_token: Option<String>,
+    /// Every refresh token issued since the last take, oldest first.
+    pub refresh_tokens: Vec<String>,
 }
 
 /// A push-queue item with the fields the queue needs, parsed once in `push`.
@@ -99,6 +103,7 @@ impl EventQueue {
             dropped: AtomicU64::new(0),
             command_results: Mutex::new(CommandResults::default()),
             push_queue: Mutex::new(VecDeque::new()),
+            push_ready: Condvar::new(),
             push_enabled: AtomicBool::new(false),
             captured_tokens: Mutex::new(None),
         }
@@ -107,14 +112,19 @@ impl EventQueue {
     /// Add an event (from IPC reader thread)
     pub fn push(&self, event_json: String) {
         let event = serde_json::from_str::<Value>(&event_json).ok();
-        if let Some(event) = event.as_ref() {
+        self.push_parsed(event_json, event.as_ref());
+    }
+
+    /// `push` for a caller that has parsed the event already.
+    pub fn push_parsed(&self, event_json: String, event: Option<&Value>) {
+        if let Some(event) = event {
             self.capture(event);
         }
         let push_enabled = self.push_enabled.load(Ordering::Acquire);
         let pushed = push_enabled.then(|| PushEvent {
             json: event_json.clone(),
-            operation_id: event.as_ref().and_then(operation_id),
-            priority: event.as_ref().is_some_and(priority_event),
+            operation_id: event.and_then(operation_id),
+            priority: event.is_some_and(priority_event),
         });
         self.push_pull(event_json, push_enabled);
         if let Some(pushed) = pushed {
@@ -142,6 +152,10 @@ impl EventQueue {
 
     fn push_to_push_queue(&self, event: PushEvent) {
         let mut push = self.push_queue.lock();
+        if !self.push_enabled.load(Ordering::Acquire) {
+            // Disabled since the caller checked; the queue has already been cleared.
+            return;
+        }
         // The latest operation snapshot supersedes queued/running snapshots of that operation.
         if let Some(id) = event.operation_id.as_deref() {
             if let Some(index) = push
@@ -163,6 +177,7 @@ impl EventQueue {
             self.record_dropped();
         }
         push.push_back(event);
+        self.push_ready.notify_one();
     }
 
     /// Get next event (from 1C thread)
@@ -197,6 +212,21 @@ impl EventQueue {
         self.push_queue.lock().pop_front().map(|event| event.json)
     }
 
+    /// Blocks until a push event is queued or `stop` is set (see `wake_push_waiter`).
+    pub fn wait_push(&self, stop: &AtomicBool) {
+        let mut push = self.push_queue.lock();
+        while push.is_empty() && !stop.load(Ordering::Acquire) {
+            self.push_ready.wait(&mut push);
+        }
+    }
+
+    /// Makes `wait_push` look at its `stop` flag. Taking the lock closes the gap between the
+    /// waiter's check of the flag and its wait.
+    pub fn wake_push_waiter(&self) {
+        let _push = self.push_queue.lock();
+        self.push_ready.notify_all();
+    }
+
     pub fn record_dropped(&self) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
     }
@@ -208,13 +238,6 @@ impl EventQueue {
     /// The tokens of the latest `token_refreshed` event, once.
     pub fn take_captured_tokens(&self) -> Option<CapturedTokens> {
         self.captured_tokens.lock().take()
-    }
-
-    /// A refresh token set by 1C (SetRefreshToken) supersedes one captured earlier.
-    pub fn discard_captured_refresh_token(&self) {
-        if let Some(tokens) = self.captured_tokens.lock().as_mut() {
-            tokens.refresh_token = None;
-        }
     }
 
     /// Init starts a new authentication context: earlier refreshed tokens no longer apply.
@@ -242,15 +265,18 @@ impl EventQueue {
         let Some(access_token) = text("accessToken") else {
             return;
         };
-        let refresh_token = text("refreshToken");
         let mut captured = self.captured_tokens.lock();
-        // A newer access token without a new refresh token keeps an earlier captured one.
-        let refresh_token =
-            refresh_token.or_else(|| captured.as_ref().and_then(|old| old.refresh_token.clone()));
-        *captured = Some(CapturedTokens {
-            access_token,
-            refresh_token,
+        let captured = captured.get_or_insert_with(|| CapturedTokens {
+            access_token: String::new(),
+            refresh_tokens: Vec::new(),
         });
+        captured.access_token = access_token;
+        if let Some(refresh_token) = text("refreshToken") {
+            if captured.refresh_tokens.len() >= MAX_CAPTURED_REFRESH_TOKENS {
+                captured.refresh_tokens.remove(0);
+            }
+            captured.refresh_tokens.push(refresh_token);
+        }
     }
 
     fn capture_command_result(&self, event: &Value) {
@@ -463,6 +489,20 @@ mod tests {
         assert_eq!(push.len(), 3);
         assert!(push[2].priority);
         assert!(push[2].json.contains("completed"));
+    }
+
+    #[test]
+    fn an_event_racing_with_disabling_push_is_not_kept_for_the_next_enable() {
+        let q = EventQueue::with_capacity(10);
+        q.set_push_enabled(false);
+        // `push` saw the push mode on, `set_push_enabled(false)` cleared the queue meanwhile.
+        q.push_to_push_queue(PushEvent {
+            json: "stale".to_string(),
+            operation_id: None,
+            priority: false,
+        });
+        q.set_push_enabled(true);
+        assert!(q.pop_push().is_none());
     }
 
     #[test]

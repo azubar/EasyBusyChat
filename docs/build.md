@@ -14,6 +14,7 @@ node component/scripts/test-page-0.7.1.cjs
 node component/scripts/test-page-0.8.0.cjs
 node component/scripts/test-page-0.8.1.cjs
 node component/scripts/test-page-0.8.3.cjs
+node component/scripts/test-page-0.8.6.cjs
 node tests/frontend-repro.cjs
 ./tests/run-pipe-repro.ps1
 ```
@@ -46,7 +47,7 @@ rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 
 Результат: `component/target/<target>/release/EasyBusyChat.dll`. UI збирається в `component/target/ui_target/<target>/release/EasyBusyUI.exe` та вбудовується в DLL. `-OutputRoot <каталог>` змінює корінь `target`. Скрипт перевіряє PE-архітектуру і незмінність SHA-256 UI.
 
-Для перевірки готової DLL: `./component/scripts/test-dll-smoke.ps1 -Target <target> -Dll <DLL> -ExpectedVersion 0.8.4 [-ExpectedUI <EXE>]`. Smoke виконує 20 циклів LoadLibrary/FreeLibrary, перевіряє методи та їхню арність, `Version` і, за потреби, байти вбудованого UI.
+Для перевірки готової DLL: `./component/scripts/test-dll-smoke.ps1 -Target <target> -Dll <DLL> -ExpectedVersion 0.8.6 [-ExpectedUI <EXE>]`. Smoke виконує 20 циклів LoadLibrary/FreeLibrary, перевіряє методи та їхню арність, `Version` і, за потреби, байти вбудованого UI.
 
 ## DLL для Windows 7 / Windows Server 2008 R2
 
@@ -58,7 +59,20 @@ rustup toolchain install nightly-2026-11-20 --profile minimal --component rust-s
 ./component/scripts/build-release.ps1 -Target i686-win7-windows-msvc
 ```
 
-Скрипт робить локальну копію залежності `ctor` з виправленою умовою цілі та окремий lockfile у `target/win7`; основний `Cargo.lock` не змінюється, а склад пакетів звіряється з ним після збірки. `check-win7-imports.cjs` перевіряє, що UI і DLL не імпортують функції Windows 8+. Єдиний виняток — відкладений імпорт `advapi32!EventSetInformation`, для якого на Windows 7 підставляється заглушка. Вимоги до Windows 7 (WebView2 Runtime 109 Fixed Version, TLS 1.2 у WinHTTP, проксі) — у [component-api.md](component-api.md#126-windows-7--windows-server-2008-r2). `-SigningThumbprint <thumbprint>` вмикає підпис UI перед вбудовуванням, потім підпис DLL; потрібен `signtool`. Без цього параметра результат непідписаний.
+Скрипт робить локальну копію залежності `ctor` з виправленою умовою цілі та окремий lockfile у `target/win7`; основний `Cargo.lock` не змінюється, а склад пакетів звіряється з ним після збірки. `check-win7-imports.cjs` перевіряє, що UI і DLL не імпортують функції Windows 8+. Єдиний виняток — відкладений імпорт `advapi32!EventSetInformation`, для якого на Windows 7 підставляється заглушка. Вимоги до Windows 7 (WebView2 109, TLS 1.2 у WinHTTP, проксі) — у [component-api.md](component-api.md#126-windows-7--windows-server-2008-r2).
+
+### DLL з вбудованим WebView2 109
+
+```powershell
+./component/scripts/build-release.ps1 -Target x86_64-win7-windows-msvc -WebView2Runtime <runtime x64>
+./component/scripts/build-release.ps1 -Target i686-win7-windows-msvc -WebView2Runtime <runtime x86>
+```
+
+Поруч зі звичайною `EasyBusyChat.dll` з'являється `EasyBusyChat-WebView2.dll` — та сама DLL, до якої дописано стиснутий runtime. `-WebView2Runtime` приймає папку з `msedgewebview2.exe`, Fixed Version `.cab` або автономний інсталятор 109 з каталогу Microsoft Update («Microsoft Edge-WebView2 Runtime Version 109 Update», збірка 109.0.1518.140); інсталятор лише розпаковується, для цього потрібні Python 3.11+ і `tar.exe` Windows 10/11. Скрипт перевіряє підпис Microsoft, архітектуру та версію 109. Стиснення триває до 15 хвилин. До вже готової DLL runtime додає `scripts/embed-webview2-runtime.ps1`.
+
+Runtime у репозиторії немає. Перед розповсюдженням DLL з ним перевірте [умови Microsoft](https://developer.microsoft.com/microsoft-edge/api/eula/webview2) — див. [THIRD_PARTY.md](../THIRD_PARTY.md).
+
+ `-SigningThumbprint <thumbprint>` вмикає підпис UI перед вбудовуванням, потім підпис DLL; потрібен `signtool`. Без цього параметра результат непідписаний.
 
 Стандартні параметри: статичний CRT, origin `https://tauri.localhost`, iframe analytics/YouTube та DevTools. Не перевизначайте `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` для стандартної поставки.
 
