@@ -58,7 +58,7 @@
 				<xr:Item xsi:type="xr:MDObjectRef">Role.EBC_ОсновнаяРоль</xr:Item>
 			</DefaultRoles>
 			<Vendor>ZubarOO</Vendor>
-			<Version>0.8.4</Version>
+			<Version>0.8.5</Version>
 			<DefaultLanguage>Language.Украинский</DefaultLanguage>
 			<BriefInformation>
 				<v8:item>

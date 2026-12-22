@@ -221,6 +221,7 @@
 			<Metadata name="Enum.EBC_Провайдеры.EnumValue.Facebook" id="c37691ae-aa15-44bc-84d5-88e1647c6505"/>
 			<Metadata name="Enum.EBC_Провайдеры.EnumValue.Undefined" id="cb2d98f6-ee69-468e-8134-bbf71cd3586c"/>
 			<Metadata name="Enum.EBC_Провайдеры.EnumValue.WhatsApp" id="d5d088f6-97e9-4678-aada-50145a5e31a5"/>
+			<Metadata name="Enum.EBC_Провайдеры.EnumValue.Signal" id="da0a4338-8e65-4a91-813a-3205bd0a1272"/>
 		</Metadata>
 		<Metadata name="Enum.EBC_Провайдеры.ManagerModule" id="fafad630-0351-455b-a47e-938956ab48b5.0" configVersion="85414487a922aa90284b4186e9362be632a0ebb0"/>
 		<Metadata name="Enum.EBC_РезультатыСинхронизации" id="2eb5dc1f-99b1-44cb-b32f-e4c661c5c940" configVersion="85f372b09010ecf0d9889050f79494048ff5bfec">
