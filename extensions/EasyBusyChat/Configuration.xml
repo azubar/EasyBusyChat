@@ -54,7 +54,7 @@
 				<xr:Item xsi:type="xr:MDObjectRef">Role.EBC_ОсновнаяРоль</xr:Item>
 			</DefaultRoles>
 			<Vendor>ZubarOO</Vendor>
-			<Version>0.8.3</Version>
+			<Version>0.8.4</Version>
 			<DefaultLanguage>Language.Украинский</DefaultLanguage>
 			<BriefInformation>
 				<v8:item>
@@ -138,6 +138,7 @@
 			<CommonModule>EBC_НастройкиПовтИсп</CommonModule>
 			<CommonModule>EBC_КлиентАПИ</CommonModule>
 			<CommonModule>EBC_НастройкиСервер</CommonModule>
+			<CommonModule>EBC_Безопасность</CommonModule>
 			<CommonModule>EBC_НастройкиВызовСервера</CommonModule>
 			<CommonModule>EBC_Ядро</CommonModule>
 			<CommonModule>EBC_ВебПлагин</CommonModule>
@@ -190,6 +191,7 @@
 			<InformationRegister>EBC_СвязиОбъектов</InformationRegister>
 			<InformationRegister>EBC_Лог</InformationRegister>
 			<InformationRegister>EBC_СостояниеСинхронизации</InformationRegister>
+			<InformationRegister>EBC_КурсорыЧатов</InformationRegister>
 			<InformationRegister>EBC_ТипыОбъектовПривязки</InformationRegister>
 		</ChildObjects>
 	</Configuration>

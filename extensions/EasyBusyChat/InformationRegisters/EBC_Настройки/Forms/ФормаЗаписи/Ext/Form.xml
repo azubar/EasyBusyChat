@@ -462,6 +462,7 @@
 							<ChildItems>
 								<InputField name="КоличествоПовторов" id="80">
 									<DataPath>Запись.КоличествоПовторов</DataPath>
+									<Visible>false</Visible>
 									<Title>
 										<v8:item>
 											<v8:lang>ru</v8:lang>

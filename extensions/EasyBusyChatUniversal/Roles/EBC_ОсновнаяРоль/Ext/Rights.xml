@@ -18,22 +18,22 @@
 		<name>Catalog.EBC_Пользователи</name>
 		<right>
 			<name>Read</name>
-			<value>true</value>
+			<value>false</value>
 		</right>
 		<right>
 			<name>View</name>
-			<value>true</value>
+			<value>false</value>
 		</right>
 	</object>
 	<object>
 		<name>InformationRegister.EBC_Настройки</name>
 		<right>
 			<name>Read</name>
-			<value>true</value>
+			<value>false</value>
 		</right>
 		<right>
 			<name>View</name>
-			<value>true</value>
+			<value>false</value>
 		</right>
 	</object>
 	<object>
@@ -59,6 +59,7 @@
 		<right>
 			<name>Read</name>
 			<value>true</value>
+			<restrictionByCondition><condition>EBC_Компании ГДЕ EBC_Компании.Ссылка В (ВЫБРАТЬ К.Компания ИЗ Справочник.EBC_Пользователи.Компании КАК К ГДЕ К.Ссылка.Пользователь = &amp;ТекущийПользователь И НЕ К.Ссылка.ПометкаУдаления И К.Активен И К.Роль В (ЗНАЧЕНИЕ(Перечисление.EBC_РолиПользователей.Оператор), ЗНАЧЕНИЕ(Перечисление.EBC_РолиПользователей.Администратор)))</condition></restrictionByCondition>
 		</right>
 		<right>
 			<name>View</name>
@@ -97,10 +98,11 @@
 		<right>
 			<name>Read</name>
 			<value>true</value>
+			<restrictionByCondition><condition>EBC_Лог ГДЕ EBC_Лог.Компания В (ВЫБРАТЬ К.Компания ИЗ Справочник.EBC_Пользователи.Компании КАК К ГДЕ К.Ссылка.Пользователь = &amp;ТекущийПользователь И НЕ К.Ссылка.ПометкаУдаления И К.Активен И К.Роль В (ЗНАЧЕНИЕ(Перечисление.EBC_РолиПользователей.Оператор), ЗНАЧЕНИЕ(Перечисление.EBC_РолиПользователей.Администратор)))</condition></restrictionByCondition>
 		</right>
 		<right>
 			<name>Update</name>
-			<value>true</value>
+			<value>false</value>
 		</right>
 	</object>
 </Rights>
