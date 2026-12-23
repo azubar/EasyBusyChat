@@ -145,6 +145,9 @@ pub fn on_webview_message(app_handle: tauri::AppHandle, payload: String) {
                 .store(true, std::sync::atomic::Ordering::Release),
             _ => {}
         }
+        if crate::tray::changes_unread(&event_type) {
+            crate::tray::refresh_soon(&app_handle);
+        }
 
         // Forward event into Named Pipe -> DLL
         let mut event_payload = event_payload_from_webview_message(&data);

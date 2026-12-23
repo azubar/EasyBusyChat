@@ -6,7 +6,7 @@
 |---|---|---|
 | `extensions/EasyBusyChat` | 0.8.5 | Розширення для BAS Малий бізнес із контакт-центром |
 | `extensions/EasyBusyChatUniversal` | 0.8.5 | Базова інтеграція для конфігурацій із БСП |
-| `component` | 0.9.0 | Native API DLL та вбудований процес Rust/Tauri/WebView2 |
+| `component` | 0.9.1 | Native API DLL та вбудований процес Rust/Tauri/WebView2 |
 
 - [Встановлення та налаштування](docs/installation.md)
 - [Складання та перевірки](docs/build.md)

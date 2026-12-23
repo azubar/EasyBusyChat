@@ -854,12 +854,7 @@ impl PipeServer {
         let mut on_success = None;
         let body = match cmd.action.as_str() {
             "open" => {
-                // show() alone leaves a minimized window on the taskbar.
-                if window.is_minimized().unwrap_or(false) {
-                    window.unminimize().map_err(|e| e.to_string())?;
-                }
-                window.show().map_err(|e| e.to_string())?;
-                window.set_focus().map_err(|e| e.to_string())?;
+                crate::tray::show_window(app).map_err(|e| e.to_string())?;
                 return Ok(true);
             }
             "close" => {
@@ -899,6 +894,7 @@ impl PipeServer {
                     );
                 }
                 *app.state::<crate::AppState>().config.lock().unwrap() = Some(config);
+                crate::tray::refresh_soon(app);
                 // Refresh credentials stay outside the page-visible configuration.
                 state.refresher.set_credentials(
                     cmd.payload

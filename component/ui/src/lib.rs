@@ -8,6 +8,7 @@ pub mod logger;
 pub mod media;
 pub mod profile;
 pub mod token_refresh;
+pub mod tray;
 
 use serde_json::Value;
 use std::sync::Mutex;
@@ -207,11 +208,29 @@ pub fn run() {
             commands::on_webview_message,
             commands::get_config,
         ])
+        // With a tray icon, the close button hides the window; "Exit" in the tray menu (or the
+        // host's quit) ends the process.
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if window.try_state::<tray::Tray>().is_some() =>
+            {
+                api.prevent_close();
+                if let Err(error) = window.hide() {
+                    log::warn!("Cannot hide the chat window: {error}");
+                }
+            }
+            tauri::WindowEvent::Focused(true) => tray::apply_overlay(window.app_handle()),
+            _ => {}
+        })
         .setup(move |app| {
             for config in app.config().app.windows.clone() {
                 let window = profile::build_window(app, &config)?;
                 downloads::attach(&window)?;
                 media::attach(&window)?;
+            }
+            // Without the icon the chat still works, and the close button ends the process.
+            if let Err(error) = tray::create(app.handle()) {
+                log::warn!("Cannot create the tray icon: {error}");
             }
             let handle = app.handle().clone();
 
