@@ -91,6 +91,15 @@ pub fn on_webview_message(app_handle: tauri::AppHandle, payload: String) {
             "unread_changed",
             "calls_changed",
             "microphone_unavailable",
+            "call_incoming",
+            "call_offer_closed",
+            "call_outgoing",
+            "call_answered",
+            "call_connected",
+            "call_ended",
+            "call_recording",
+            "call_summary",
+            "call_confirmation_closed",
         ];
 
         if INTERNAL_EVENTS.contains(&event_type.as_str()) {
@@ -391,7 +400,9 @@ pub(crate) async fn run_registered_webhook(
 /// Internal page -> host answer of `window.easybusyHostApi.applyDraft` (never sent to 1C).
 pub(crate) const HOST_DRAFT_APPLIED: &str = "hostDraftApplied";
 /// applyDraft results of the page plus the host-side outcomes.
-const DRAFT_PAGE_STATES: [&str; 6] = [
+const DRAFT_PAGE_STATES: [&str; 8] = [
+    "busy",
+    "not_supported",
     "shown",
     "not_open",
     "not_rendered",
@@ -426,11 +437,16 @@ fn js_literal(value: &Value) -> String {
 /// `window.easybusyHostApi.applyDraft({provider, accountId, chatId, text})` when the page
 /// exposes it and answers with `hostDraftApplied {operationId, page}`.
 pub(crate) fn apply_draft_script(operation_id: &str, arguments: &Value) -> String {
+    host_api_script("applyDraft", operation_id, arguments)
+}
+
+/// `window.easybusyHostApi.<method>(arguments)` answered by `hostDraftApplied`.
+pub(crate) fn host_api_script(method: &str, operation_id: &str, arguments: &Value) -> String {
     let id = js_literal(&Value::String(operation_id.to_string()));
     let arguments = js_literal(arguments);
     format!(
         "(async()=>{{const id={id};let page='unavailable';try{{const api=window.easybusyHostApi;\
-if(api&&typeof api.applyDraft==='function'){{const r=await api.applyDraft({arguments});\
+if(api&&typeof api.{method}==='function'){{const r=await api.{method}({arguments});\
 page=typeof r==='string'?r:'unknown';}}}}catch(e){{page='error';}}\
 try{{window.easybusychat.postMessage({{event:'{HOST_DRAFT_APPLIED}',payload:{{operationId:id,page:page}}}});}}catch(e){{}}}})();"
     )
@@ -453,6 +469,39 @@ pub(crate) fn sanitize_page_event(event: &str, payload: &Value) -> Option<Value>
         "calls_changed" => &[("provider", 64), ("accountId", MAX_PAGE_ID_CHARS)],
         "microphone_unavailable" => &[("reason", 64)],
         "plugin_load_error" => &[("stage", 64), ("message", MAX_PLUGIN_ERROR_MESSAGE_CHARS)],
+        "call_incoming"
+        | "call_offer_closed"
+        | "call_outgoing"
+        | "call_answered"
+        | "call_connected"
+        | "call_ended"
+        | "call_recording"
+        | "call_summary"
+        | "call_confirmation_closed" => &[
+            ("callId", MAX_PAGE_ID_CHARS),
+            ("offerId", MAX_PAGE_ID_CHARS),
+            ("companyId", MAX_PAGE_ID_CHARS),
+            ("contactName", 200),
+            ("contactPhone", 64),
+            ("messageId", MAX_PAGE_ID_CHARS),
+            ("result", 64),
+            ("reason", 64),
+            ("source", 64),
+            ("provider", 64),
+            ("accountId", MAX_PAGE_ID_CHARS),
+            ("chatId", MAX_PAGE_ID_CHARS),
+            ("direction", 64),
+            ("number", 64),
+            ("name", 200),
+            ("state", 64),
+            ("error", 200),
+            ("recordingState", 64),
+            ("createdAt", 64),
+            ("startedAt", 64),
+            ("connectedAt", 64),
+            ("endedAt", 64),
+            ("expiresAt", 64),
+        ],
         _ => return None,
     };
     let mut sanitized = serde_json::Map::new();
@@ -461,7 +510,12 @@ pub(crate) fn sanitize_page_event(event: &str, payload: &Value) -> Option<Value>
             sanitized.insert(key.to_string(), Value::String(text));
         }
     }
-    for key in ["generation", "timestamp"] {
+    for key in ["answeredHere", "hasRecording"] {
+        if let Some(flag) = payload.get(key).filter(|value| value.is_boolean()) {
+            sanitized.insert(key.to_string(), flag.clone());
+        }
+    }
+    for key in ["generation", "timestamp", "durationSec", "ringSec"] {
         if let Some(number) = payload.get(key).filter(|value| value.is_u64()) {
             sanitized.insert(key.to_string(), number.clone());
         }
@@ -589,6 +643,8 @@ fn schedule_unread_refresh(app_handle: &tauri::AppHandle, payload: Value) {
 pub enum HostApiCommand {
     UnreadCounts,
     SetDraft(DraftPayload),
+    /// Prototype: opens the plugin's call confirmation; no API request.
+    StartCall(Value),
 }
 
 #[derive(Clone, Debug)]
@@ -613,6 +669,7 @@ impl HostApiRequest {
                     ))
                 }
             },
+            "startCall" => HostApiCommand::StartCall(payload),
             _ => {
                 return Err(command_failure(
                     &operation_id,
@@ -632,6 +689,7 @@ impl HostApiRequest {
         match self.command {
             HostApiCommand::UnreadCounts => "getUnreadCounts",
             HostApiCommand::SetDraft(_) => "setDraft",
+            HostApiCommand::StartCall(_) => "startCall",
         }
     }
 }
@@ -663,6 +721,8 @@ pub(crate) fn host_api_with_control(
         }
     };
     let outcome = match &request.command {
+        // Done by the page, see run_registered_host_api.
+        HostApiCommand::StartCall(_) => Ok(("call_pending", "Call requested", Value::Null)),
         HostApiCommand::UnreadCounts => client
             .unread_counts()
             .map(|result| ("unread_counts_loaded", "Unread counts loaded", result)),
@@ -702,21 +762,37 @@ fn notify_page_of_draft(
     if !state.page_ready.load(std::sync::atomic::Ordering::Acquire) {
         return (false, "not_loaded".to_string());
     }
+    let script = apply_draft_script(operation_id, &payload.page_arguments());
+    match run_page_script(app_handle, operation_id, script) {
+        Some(page) => (
+            matches!(page.as_str(), "shown" | "not_open" | "not_rendered"),
+            page,
+        ),
+        None => (false, "no_response".to_string()),
+    }
+}
+
+/// Evaluates a `host_api_script` and waits for the page's short answer.
+fn run_page_script(
+    app_handle: &tauri::AppHandle,
+    operation_id: &str,
+    script: String,
+) -> Option<String> {
+    let state = app_handle.state::<AppState>();
     let (sender, receiver) = std::sync::mpsc::channel();
     state
         .draft_acks
         .lock()
         .unwrap()
         .insert(operation_id.to_string(), sender);
-    let script = apply_draft_script(operation_id, &payload.page_arguments());
     let app = app_handle.clone();
     let scheduled = app_handle.run_on_main_thread(move || match app.get_webview_window("main") {
         Some(window) => {
             if window.eval(&script).is_err() {
-                log::warn!("applyDraft script could not be evaluated");
+                log::warn!("page script could not be evaluated");
             }
         }
-        None => log::warn!("applyDraft skipped: main window is unavailable"),
+        None => log::warn!("page script skipped: main window is unavailable"),
     });
     let page = if scheduled.is_ok() {
         receiver.recv_timeout(DRAFT_ACK_TIMEOUT).ok()
@@ -724,13 +800,47 @@ fn notify_page_of_draft(
         None
     };
     state.draft_acks.lock().unwrap().remove(operation_id);
-    match page {
-        Some(page) => (
-            matches!(page.as_str(), "shown" | "not_open" | "not_rendered"),
-            page,
+    page
+}
+
+fn start_call_in_page(
+    app_handle: &tauri::AppHandle,
+    operation_id: &str,
+    arguments: &Value,
+) -> Value {
+    let script = host_api_script("startCall", operation_id, arguments);
+    let page = if app_handle
+        .state::<AppState>()
+        .page_ready
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        run_page_script(app_handle, operation_id, script)
+    } else {
+        Some("not_rendered".to_string())
+    };
+    let (code, message) = match page.as_deref() {
+        Some("shown") => {
+            return serde_json::json!({
+                "operationId": operation_id,
+                "success": true,
+                "code": "call_confirmation_shown",
+                "message": "The plugin asks the user to start the call",
+                "result": {},
+            })
+        }
+        Some("busy") => ("call_busy", "Another call is active"),
+        Some("unavailable") => (
+            "calls_unavailable",
+            "Calls are not enabled for this account",
         ),
-        None => (false, "no_response".to_string()),
-    }
+        Some("not_supported") => (
+            "calls_not_supported",
+            "The loaded web plugin or view cannot start calls",
+        ),
+        Some("not_rendered") => ("page_not_ready", "The chat page is not ready"),
+        _ => ("call_failed", "The page did not start the call"),
+    };
+    command_failure(operation_id, code, message, None)
 }
 
 pub(crate) async fn run_registered_host_api(
@@ -747,6 +857,9 @@ pub(crate) async fn run_registered_host_api(
         action,
         control,
         move |config, control| {
+            if let HostApiCommand::StartCall(arguments) = &request.command {
+                return start_call_in_page(&notify_app, &request.operation_id, arguments);
+            }
             let mut response = host_api_with_control(config, &request, control);
             if let (HostApiCommand::SetDraft(payload), Some(true)) = (
                 &request.command,

@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 
+mod calls;
 mod chat_ops;
 mod component;
 mod contact_identity;

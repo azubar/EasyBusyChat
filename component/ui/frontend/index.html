@@ -873,6 +873,255 @@
             }
             installAuthErrorWatch();
 
+            // ── Call events (prototype) ──────────────────────────────────────────
+            // Reads the answers to the plugin's own call requests; sends nothing and changes nothing.
+            // One entry per call id, so repeated polls report each step once.
+            var callRoute = /\/chats\/v1\/([A-Za-z]+)\/[^\/]+\/account\/([^\/?]+)\/(calls\/incoming|call\/chat\/([^\/?]+)\/start|call\/([^\/?]+)\/(?:end|reject)|call\/([^\/?]+))(?:\?|$)/;
+            var terminalCallStates = { ended: true, failed: true, cancelled: true, gone: true,
+                missed: true, rejected: true, closed: true };
+            var finalRecordingStates = { ready: true, partial_ready: true, not_recorded: true, failed: true };
+            var knownCalls = {};
+            var callOffers = {};
+            var summarizedCalls = {};
+            var pendingStart = null; // the confirmation window opened by startCall
+            var callAuthorization = null; // the header of the plugin's own call requests
+            var summaryDelaysMs = [3000, 3000, 6000];
+            function postCallEvent(name, call, extra) {
+                var payload = Object.assign({}, call, extra || {});
+                delete payload.flags;
+                delete payload.timer;
+                delete payload.base;
+                payload.generation = chatSettings.generation;
+                payload.timestamp = Date.now();
+                window.easybusychat.postMessage({ event: name, payload: payload });
+            }
+            function copyCallFields(target, source) {
+                ['chatId', 'number', 'name', 'direction', 'state', 'error', 'recordingState', 'createdAt',
+                    'connectedAt', 'endedAt', 'expiresAt'].forEach(function (key) {
+                    if (source[key] !== null && source[key] !== undefined && source[key] !== '') target[key] = String(source[key]);
+                });
+                return target;
+            }
+            function closeOffer(id, state) {
+                var offer = callOffers[id];
+                if (!offer) return;
+                delete callOffers[id];
+                clearTimeout(offer.timer);
+                postCallEvent('call_offer_closed', offer, { state: state });
+                // Missed, rejected or answered elsewhere: only the history tells which call it was.
+                scheduleSummary({ base: offer.base, provider: offer.provider, accountId: offer.accountId,
+                    chatId: offer.chatId, offerId: id, expiresAt: offer.expiresAt, local: offer }, 0);
+            }
+            function apiGet(url) {
+                return window.fetch(url, { headers: { Authorization: callAuthorization || chatSettings.accessToken } })
+                    .then(function (response) { return response.ok ? response.json() : null; });
+            }
+            function scheduleSummary(info, attempt) {
+                if (!info.base || typeof window.fetch !== 'function') return;
+                setTimeout(function () { loadSummary(info, attempt); }, summaryDelaysMs[attempt]);
+            }
+            function findCallRow(rows, info) {
+                // An offer lives for a minute, so its call was created shortly before it expires.
+                var expires = Date.parse(info.expiresAt);
+                // The history ignores offset and lists the oldest first, hence the search from the end.
+                for (var i = rows.length - 1; i >= 0; i--) {
+                    var row = rows[i] || {};
+                    if (info.callId) {
+                        if (String(row.id) === info.callId) return row;
+                        continue;
+                    }
+                    var age = expires - Date.parse(row.createdAt);
+                    if (row.direction === 'incoming' && String(row.chatId) === info.chatId && age >= 0 && age <= 120000 &&
+                        !knownCalls[row.id] && !summarizedCalls[row.id]) return row;
+                }
+                return null;
+            }
+            // One event with everything about a finished call: history row, chat card, what the page saw.
+            function loadSummary(info, attempt) {
+                var retry = attempt < summaryDelaysMs.length - 1;
+                apiGet(info.base + 'calls?take=10000').then(function (rows) {
+                    var row = Array.isArray(rows) ? findCallRow(rows, info) : null;
+                    var final = !!row && !!(row.endedAt || terminalCallStates[row.state]);
+                    if (!final && retry) return scheduleSummary(info, attempt + 1);
+                    // Without a call id there is nothing to report but a finished history row.
+                    if (!info.callId && !final) return;
+                    var chatId = row && row.chatId !== undefined && row.chatId !== null ? String(row.chatId) : info.chatId;
+                    var chat = chatId ? apiGet(info.base + 'chat/' + encodeURIComponent(chatId)).catch(function () { return null; })
+                        : Promise.resolve(null);
+                    return chat.then(function (card) { postSummary(info, row, chatId, card); });
+                }).catch(function () {
+                    if (retry) scheduleSummary(info, attempt + 1);
+                    else if (info.callId) postSummary(info, null, info.chatId, null);
+                });
+            }
+            function seconds(from, to) {
+                var value = Math.floor((Date.parse(to) - Date.parse(from)) / 1000);
+                return value > 0 ? value : 0;
+            }
+            function postSummary(info, row, chatId, card) {
+                var callId = info.callId || String(row.id);
+                if (summarizedCalls[callId]) return;
+                summarizedCalls[callId] = true;
+                var call = Object.assign({}, info.local || {});
+                if (row) copyCallFields(call, row);
+                var direction = call.direction === 'in' || call.direction === 'incoming' ? 'in'
+                    : call.direction === 'out' || call.direction === 'outgoing' ? 'out' : undefined;
+                var startedAt = call.createdAt || call.startedAt;
+                var result = call.connectedAt ? 'answered'
+                    : call.state === 'failed' ? 'failed'
+                    : call.state === 'rejected' || call.state === 'rejecting' ? 'rejected'
+                    : direction === 'in' ? 'missed'
+                    : call.error === 'local_end' || call.state === 'cancelled' ? 'cancelled' : 'no_answer';
+                card = card || {};
+                var phone = card.phoneNumber ||
+                    // Telegram puts the user id into "number", the other providers a phone.
+                    (info.provider === 'Telegram' ? undefined : call.number);
+                postCallEvent('call_summary', call, {
+                    callId: callId, offerId: info.offerId || call.offerId, provider: info.provider, accountId: info.accountId,
+                    companyId: chatSettings.companyId, chatId: chatId, direction: direction, result: result,
+                    contactName: card.title || call.name, contactPhone: phone ? String(phone) : undefined,
+                    messageId: row && row.messageId ? String(row.messageId) : undefined,
+                    startedAt: startedAt, ringSec: seconds(startedAt, call.connectedAt || call.endedAt),
+                    durationSec: call.connectedAt ? seconds(call.connectedAt, call.endedAt) : 0,
+                    hasRecording: call.recordingState === 'ready' || call.recordingState === 'partial_ready',
+                    source: row ? 'history' : 'page',
+                });
+            }
+            function onIncomingCalls(route, data) {
+                var seen = {};
+                (data.enabled === false ? [] : data.offers || []).forEach(function (offer) {
+                    if (!offer || offer.id === null || offer.id === undefined) return;
+                    var id = String(offer.id);
+                    seen[id] = true;
+                    if (callOffers[id] || knownCalls[id]) return;
+                    var entry = copyCallFields({ callId: id, provider: route.provider, accountId: route.accountId, direction: 'in' }, offer);
+                    entry.base = route.base;
+                    callOffers[id] = entry;
+                    // An incoming call replaces the confirmation window of an outgoing one.
+                    if (pendingStart && Date.now() - pendingStart.at < 60000 &&
+                        document.querySelectorAll('[role="dialog"], [role="alertdialog"]').length) {
+                        postCallEvent('call_confirmation_closed', { provider: pendingStart.provider,
+                            accountId: pendingStart.accountId, chatId: pendingStart.chatId }, { reason: 'incoming_call' });
+                    }
+                    pendingStart = null;
+                    var left = Date.parse(entry.expiresAt) - Date.now();
+                    if (left > 0) entry.timer = setTimeout(function () { closeOffer(id, 'expired'); }, left);
+                    postCallEvent('call_incoming', entry);
+                });
+                Object.keys(callOffers).forEach(function (id) {
+                    var offer = callOffers[id];
+                    if (!seen[id] && offer.provider === route.provider && offer.accountId === route.accountId) closeOffer(id, 'withdrawn');
+                });
+            }
+            function onCallStarted(route, data, request) {
+                if (data.id === null || data.id === undefined) return;
+                var id = String(data.id);
+                var offerId = request && request.incomingCallId ? String(request.incomingCallId) : null;
+                var offer = offerId ? callOffers[offerId] : null;
+                var call = Object.assign({}, offer || {}, { callId: id, provider: route.provider, accountId: route.accountId,
+                    chatId: route.chatId, direction: offerId ? 'in' : 'out', answeredHere: !!offerId, flags: {} });
+                delete call.timer;
+                copyCallFields(call, data);
+                call.base = route.base;
+                if (offerId) call.offerId = offerId;
+                if (!call.name && pendingStart && pendingStart.accountId === route.accountId &&
+                    pendingStart.chatId === route.chatId && pendingStart.name) call.name = pendingStart.name;
+                pendingStart = null;
+                call.startedAt = call.createdAt || new Date(Date.now()).toISOString();
+                if (offer) { clearTimeout(offer.timer); delete callOffers[offerId]; }
+                knownCalls[id] = call;
+                postCallEvent(offerId ? 'call_answered' : 'call_outgoing', call);
+            }
+            function onCallState(route, data) {
+                var id = route.callId;
+                // A call started before a page reload is only known by its state.
+                var call = knownCalls[id] || (knownCalls[id] = { callId: id, provider: route.provider, accountId: route.accountId, flags: {} });
+                copyCallFields(call, data);
+                call.base = route.base;
+                if (call.connectedAt && !call.flags.connected) {
+                    call.flags.connected = true;
+                    postCallEvent('call_connected', call);
+                }
+                if (!terminalCallStates[call.state]) return;
+                if (!call.flags.ended) {
+                    call.flags.ended = true;
+                    // call_ended already carries a final recording state; call_recording is for a later one.
+                    call.flags.recording = !!finalRecordingStates[call.recordingState];
+                    var endedAt = call.endedAt || new Date(Date.now()).toISOString();
+                    postCallEvent('call_ended', call, { durationSec: call.connectedAt ? seconds(call.connectedAt, endedAt) : 0 });
+                    scheduleSummary({ base: route.base, provider: call.provider, accountId: call.accountId,
+                        chatId: call.chatId, callId: id, local: call }, 0);
+                    return;
+                }
+                if (finalRecordingStates[call.recordingState] && !call.flags.recording) {
+                    call.flags.recording = true;
+                    postCallEvent('call_recording', call);
+                }
+            }
+            function parseJson(text) {
+                try { var value = JSON.parse(text); return value && typeof value === 'object' ? value : null; } catch (e) { return null; }
+            }
+            function watchCallResponse(method, url, body, status, responseText) {
+                try {
+                    var match = callRoute.exec(String(url));
+                    if (!match || match[6] === 'settings') return;
+                    var route = { provider: match[1], accountId: decodeURIComponent(match[2]),
+                        chatId: match[4] ? decodeURIComponent(match[4]) : undefined, callId: match[5] || match[6] };
+                    var tail = match[3];
+                    var base = /^.*?\/account\/[^\/?]+\//.exec(String(url));
+                    route.base = base ? base[0] : null;
+                    method = String(method).toUpperCase();
+                    if (status === 404 && method === 'GET' && match[6] && knownCalls[route.callId]) {
+                        onCallState(route, { state: 'gone' });
+                        return;
+                    }
+                    if (status < 200 || status >= 300) return;
+                    if (/\/reject$/.test(tail)) { closeOffer(route.callId, 'rejected'); return; }
+                    var data = parseJson(responseText);
+                    if (!data) return;
+                    if (tail === 'calls/incoming') onIncomingCalls(route, data);
+                    else if (match[4]) onCallStarted(route, data, parseJson(body));
+                    else if (match[6] && method === 'GET') onCallState(route, data);
+                } catch (e) { /* never break the plugin request */ }
+            }
+            function installCallWatch() {
+                var xhr = window.XMLHttpRequest;
+                if (!xhr || !xhr.prototype || typeof xhr.prototype.send !== 'function' || xhr.prototype.send.__easybusyCallWatch) return;
+                var originalOpen = xhr.prototype.open;
+                var originalSend = xhr.prototype.send;
+                xhr.prototype.open = function (method, url) {
+                    this.__easybusyCall = isEasyBusyApiUrl(url) && callRoute.test(String(url)) ? { method: method, url: url } : null;
+                    return originalOpen.apply(this, arguments);
+                };
+                xhr.prototype.open.__easybusyAuthWatch = originalOpen.__easybusyAuthWatch;
+                var originalHeader = xhr.prototype.setRequestHeader;
+                if (typeof originalHeader === 'function') {
+                    xhr.prototype.setRequestHeader = function (name, value) {
+                        if (this.__easybusyCall && String(name).toLowerCase() === 'authorization') callAuthorization = value;
+                        return originalHeader.apply(this, arguments);
+                    };
+                }
+                xhr.prototype.send = function (body) {
+                    var call = this.__easybusyCall;
+                    if (call && typeof this.addEventListener === 'function') {
+                        call.body = typeof body === 'string' ? body : null;
+                        if (!this.__easybusyCallListener) {
+                            this.__easybusyCallListener = true;
+                            this.addEventListener('loadend', function () {
+                                var current = this.__easybusyCall;
+                                if (!current) return;
+                                var text = '';
+                                try { text = this.responseText; } catch (e) { /* a recording is a blob */ }
+                                watchCallResponse(current.method, current.url, current.body, this.status, text);
+                            });
+                        }
+                    }
+                    return originalSend.apply(this, arguments);
+                };
+                xhr.prototype.send.__easybusyCallWatch = true;
+            }
+            installCallWatch();
+
             // ── Voice calls ──────────────────────────────────────────────────────
             // The plugin calls through WebRTC and has no callback for it. Unmounting it or reloading
             // the page cuts a call, so both ask callInProgress() first. An open microphone is a call
@@ -1172,6 +1421,48 @@
                 if (descriptor && descriptor.set) descriptor.set.call(input, draft.text);
                 else input.value = draft.text;
                 input.dispatchEvent(new Event('input', { bubbles: true }));
+                return 'shown';
+            };
+
+            // ── Start a call (prototype) ──────────────────────────────────────────
+            // The plugin has no public call method. Its call button calls requestCall() of a React
+            // context; this finds that context and calls the same function. It only opens the
+            // plugin's confirmation: the user presses Start.
+            function findCallsContext() {
+                var container = document.getElementById('chat_container');
+                if (!container) return null;
+                var key = Object.keys(container).filter(function (name) { return name.indexOf('__reactContainer$') === 0; })[0];
+                var root = key ? container[key] : null;
+                // The committed tree; the fiber kept on the element may be the previous one.
+                var stack = [root && root.stateNode && root.stateNode.current ? root.stateNode.current : root];
+                var seen = 0;
+                while (stack.length && seen < 50000) {
+                    var fiber = stack.pop();
+                    if (!fiber) continue;
+                    seen++;
+                    var value = fiber.memoizedProps && fiber.memoizedProps.value;
+                    if (value && typeof value.requestCall === 'function' && value.enabledAccounts) return value;
+                    if (fiber.sibling) stack.push(fiber.sibling);
+                    if (fiber.child) stack.push(fiber.child);
+                }
+                return null;
+            }
+            window.easybusyHostApi.startCall = function (target) {
+                if (!target || typeof target !== 'object') throw new Error('Call target must be an object');
+                if (!chatAppRendered) return 'not_rendered';
+                var calls = findCallsContext();
+                if (!calls) return 'not_supported';
+                if (calls.busy) return 'busy';
+                var accountId = String(target.accountId);
+                // Keys are "<plugin provider number>:<accountId>": the account id selects the number.
+                var enabledKey = Array.from(calls.enabledAccounts).filter(function (name) {
+                    return name.slice(name.indexOf(':') + 1) === accountId;
+                })[0];
+                if (!enabledKey) return 'unavailable';
+                calls.requestCall({ provider: Number(enabledKey.slice(0, enabledKey.indexOf(':'))), accountId: accountId,
+                    chatId: String(target.chatId), name: target.name || String(target.chatId) });
+                pendingStart = { provider: target.provider, accountId: String(target.accountId), chatId: String(target.chatId),
+                    name: target.name, at: Date.now() };
                 return 'shown';
             };
 

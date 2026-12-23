@@ -1,3 +1,4 @@
+use crate::calls::{CallRequest, START_CALL_ACTION};
 use crate::chat_ops::{ChatOpError, ChatOpKind, ChatOpRequest};
 use crate::contact_identity::{normalize_identity, NormalizedIdentity};
 use crate::draft::{DraftError, DraftRequest, GET_UNREAD_COUNTS_ACTION, SET_DRAFT_ACTION};
@@ -554,6 +555,14 @@ pub struct EasyBusyChatAddIn {
     #[returns(ty = Str)]
     pub begin_set_draft: fn(&mut Self, String, String, String, String) -> String,
 
+    #[add_in_func(name = "BeginStartCall", name_ru = "НачатьЗвонокПоЧату")]
+    #[arg(ty = Str)]
+    #[arg(ty = Str)]
+    #[arg(ty = Str)]
+    #[arg(ty = Str)]
+    #[returns(ty = Str)]
+    pub begin_start_call: fn(&mut Self, String, String, String, String) -> String,
+
     #[add_in_func(name = "GetChatMetadata", name_ru = "ПолучитьМетаданныеЧата")]
     #[arg(ty = Str)]
     #[arg(ty = Str)]
@@ -806,6 +815,7 @@ impl Default for EasyBusyChatAddIn {
             begin_get_unread_counts: Self::begin_get_unread_counts_inner,
             set_draft: Self::set_draft_inner,
             begin_set_draft: Self::begin_set_draft_inner,
+            begin_start_call: Self::begin_start_call_inner,
             get_chat_metadata: Self::get_chat_metadata_inner,
             begin_get_chat_metadata: Self::begin_get_chat_metadata_inner,
             set_chat_metadata: Self::set_chat_metadata_inner,
@@ -1487,6 +1497,30 @@ impl EasyBusyChatAddIn {
             Ok(request) => self.enqueue_id(SET_DRAFT_ACTION, WorkerAction::SetDraft(request)),
             Err(DraftError { code, message }) => {
                 self.reject_local(SET_DRAFT_ACTION, code, message);
+                self.last_operation_id.clone()
+            }
+        }
+    }
+
+    fn begin_start_call_inner(
+        &mut self,
+        provider: String,
+        account_id: String,
+        chat_id: String,
+        name: String,
+    ) -> String {
+        if !self.initialized {
+            self.reject_local(
+                START_CALL_ACTION,
+                "not_initialized",
+                "Call Init before this operation",
+            );
+            return self.last_operation_id.clone();
+        }
+        match CallRequest::new(&provider, &account_id, &chat_id, &name) {
+            Ok(request) => self.enqueue_id(START_CALL_ACTION, WorkerAction::StartCall(request)),
+            Err(DraftError { code, message }) => {
+                self.reject_local(START_CALL_ACTION, code, message);
                 self.last_operation_id.clone()
             }
         }

@@ -772,7 +772,10 @@ impl PipeServer {
             });
             return;
         }
-        if matches!(cmd.action.as_str(), "getUnreadCounts" | "setDraft") {
+        if matches!(
+            cmd.action.as_str(),
+            "getUnreadCounts" | "setDraft" | "startCall"
+        ) {
             let Some(id) = cmd
                 .operation_id
                 .as_ref()

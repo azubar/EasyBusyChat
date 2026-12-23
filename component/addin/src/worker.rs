@@ -1,3 +1,4 @@
+use crate::calls::CallRequest;
 use crate::chat_ops::ChatOpRequest;
 use crate::contact_identity::NormalizedIdentity;
 use crate::draft::DraftRequest;
@@ -68,6 +69,7 @@ pub enum WorkerAction {
     GetUnreadCounts,
     /// Saves (POST) or clears (DELETE) a chat draft; never sends a message.
     SetDraft(DraftRequest),
+    StartCall(CallRequest),
     /// 0.8.0 chat metadata / assignment / tag / user / read operations (pipe `chatOperation`).
     ChatOperation(ChatOpRequest),
     /// Hands the refresh credentials stored by SetRefreshToken to a connected UI.
@@ -623,6 +625,17 @@ impl WorkerRuntime {
             ),
             WorkerAction::SetDraft(request) => {
                 self.api_request(operation_id, shared, "setDraft", request.payload())
+            }
+            WorkerAction::StartCall(request) => {
+                // The confirmation must be visible and the plugin rendered.
+                let opened = self.open_ui(operation_id, shared);
+                if !opened.is_completed() {
+                    return opened;
+                }
+                if let Err(result) = self.wait_for_browser_ready(operation_id, shared) {
+                    return result;
+                }
+                self.execute_api_command(operation_id, shared, "startCall", request.payload())
             }
             WorkerAction::ChatOperation(request) => {
                 self.api_request(operation_id, shared, "chatOperation", request.payload())

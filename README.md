@@ -6,11 +6,12 @@
 |---|---|---|
 | `extensions/EasyBusyChat` | 0.8.5 | Розширення для BAS Малий бізнес із контакт-центром |
 | `extensions/EasyBusyChatUniversal` | 0.8.5 | Базова інтеграція для конфігурацій із БСП |
-| `component` | 0.8.6 | Native API DLL та вбудований процес Rust/Tauri/WebView2 |
+| `component` | 0.9.0 | Native API DLL та вбудований процес Rust/Tauri/WebView2 |
 
 - [Встановлення та налаштування](docs/installation.md)
 - [Складання та перевірки](docs/build.md)
 - [API зовнішньої компоненти](docs/component-api.md)
+- [Дзвінки в 1С / BAS](docs/calls-guide.md)
 - [Зміни](CHANGELOG.md)
 
 Джерела містять необхідні бінарні макети розширень. Макети DLL `EasyBusyChat_x32`/`EasyBusyChat_x64` у розширеннях 0.8.5 містять компоненту 0.8.6 для Windows 10/11. Для Windows 7 SP1 / Server 2008 R2 SP1 потрібна окрема DLL (див. [build.md](docs/build.md)). Готові CFE/DLL є артефактами випуску; каталог `.local/` призначений для локальних збірок і не входить до Git. Версія у джерелах сама по собі не означає публікацію відповідного релізу.

@@ -21,6 +21,7 @@
 			<Picture/>
 			<Content>
 				<xr:Item xsi:type="xr:MDObjectRef">DataProcessor.EBC_КонтактЦентр</xr:Item>
+				<xr:Item xsi:type="xr:MDObjectRef">CommonCommand.EBC_ЖурналЗвонков</xr:Item>
 			</Content>
 		</Properties>
 		<ChildObjects/>

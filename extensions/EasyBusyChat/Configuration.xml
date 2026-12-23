@@ -143,6 +143,7 @@
 			<CommonModule>EBC_Ядро</CommonModule>
 			<CommonModule>EBC_ВебПлагин</CommonModule>
 			<CommonModule>EBC_ЧатВызовСервера</CommonModule>
+			<CommonModule>EBC_ЖурналЗвонков</CommonModule>
 			<CommonModule>EBC_АдаптерКонфигурации</CommonModule>
 			<CommonModule>EBC_РегламентныеЗадания</CommonModule>
 			<CommonModule>EBC_РегламентныеЗаданияВызовСервера</CommonModule>
@@ -160,6 +161,7 @@
 			<ScheduledJob>EBC_СинхронизацияСправочников</ScheduledJob>
 			<ScheduledJob>EBC_СинхронизацияЧатов</ScheduledJob>
 			<CommonCommand>EBC_СинхронизироватьСтруктуру</CommonCommand>
+			<CommonCommand>EBC_ЖурналЗвонков</CommonCommand>
 			<CommonCommand>EBC_РасписаниеСинхронизацииСправочников</CommonCommand>
 			<CommonCommand>EBC_ВыполнитьСинхронизациюСправочников</CommonCommand>
 			<CommonCommand>EBC_РасписаниеСинхронизацииЧатов</CommonCommand>
@@ -184,6 +186,7 @@
 			<Enum>EBC_УровниЖурнала</Enum>
 			<Enum>EBC_КатегорииЖурнала</Enum>
 			<Enum>EBC_РезультатыСинхронизации</Enum>
+			<Enum>EBC_РезультатыЗвонков</Enum>
 			<Enum>EBC_ПраваНаУчетнуюЗапись</Enum>
 			<Enum>ТипыКонтактнойИнформации</Enum>
 			<DataProcessor>EBC_КонтактЦентр</DataProcessor>
@@ -192,6 +195,7 @@
 			<InformationRegister>EBC_Лог</InformationRegister>
 			<InformationRegister>EBC_СостояниеСинхронизации</InformationRegister>
 			<InformationRegister>EBC_КурсорыЧатов</InformationRegister>
+			<InformationRegister>EBC_ЖурналЗвонков</InformationRegister>
 			<InformationRegister>EBC_ТипыОбъектовПривязки</InformationRegister>
 		</ChildObjects>
 	</Configuration>
